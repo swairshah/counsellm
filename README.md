@@ -82,7 +82,10 @@ below. The agents work in the folder you started it in.
 | `/model /codex gpt-6.2-sol` | switch an agent's model |
 | `/exit` | close everything |
 
-**Tab** completes commands, **↑ / ↓** bring back earlier messages, **Ctrl-J** adds a new line, **Ctrl-C** stops every
+Type `/` to see every command; **Tab** or **Enter** picks one, **↑ / ↓** move through the list, **Esc** closes it.
+It completes agents after `/stop`, `/new` and `/model`, and an agent's models after `/model /codex`.
+
+**↑ / ↓** bring back earlier messages, **Ctrl-J** adds a new line, **Ctrl-C** stops every
 agent.
 
 **Busy agents get steered, not interrupted.** A message sent to an agent that's still working is slipped into what
