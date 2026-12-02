@@ -31,7 +31,9 @@ export type ClientMessage =
 	| { type: "send"; targets: number[]; text: string }
 	| { type: "stop"; targets: number[] }
 	| { type: "new"; targets: number[] }
-	| { type: "model"; agent: number; model: string };
+	| { type: "model"; agent: number; model: string }
+	/** Stop every agent and end the hub. */
+	| { type: "shutdown" };
 
 /** Read JSON lines from a socket. */
 export function onLines(socket: Socket, handle: (message: unknown) => void): void {

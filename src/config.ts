@@ -2,7 +2,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parse } from "smol-toml";
 import { HARNESS_IDS, HARNESSES, isHarnessId, type HarnessId } from "./harnesses.ts";
 
@@ -53,9 +53,13 @@ function optionalString(table: Record<string, unknown>, key: string, where: stri
 }
 
 /** Commands the input box uses itself. */
-export const RESERVED_COMMANDS = ["all", "stop", "new", "help", "model", "quit"];
+export const RESERVED_COMMANDS = ["all", "stop", "new", "help", "model", "quit", "exit"];
 
-export function loadConfig(explicitPath?: string): Config {
+/**
+ * Load the config. The project folder is, in order: `cwdOverride` (--cwd), the config's `cwd`, or the folder paralrex
+ * was started in. The name (which names the Rex session and the saved state) defaults to the project folder's name.
+ */
+export function loadConfig(explicitPath?: string, cwdOverride?: string): Config {
 	const path = findConfigPath(explicitPath);
 	let data: Record<string, unknown>;
 	try {
@@ -64,11 +68,11 @@ export function loadConfig(explicitPath?: string): Config {
 		throw new Error(`${path}: ${(error as Error).message}`);
 	}
 
-	const name = optionalString(data, "name", path) ?? "paralrex";
-	if (!/^[A-Za-z0-9_.-]{1,64}$/.test(name)) throw new Error(`${path}: "name" may only contain letters, digits, ".", "_" and "-"`);
 	const cwdSetting = optionalString(data, "cwd", path);
-	const cwd = cwdSetting ? resolve(dirname(path), expandHome(cwdSetting)) : dirname(path);
-	if (!existsSync(cwd)) throw new Error(`${path}: cwd ${cwd} does not exist`);
+	const cwd = cwdOverride ? resolve(expandHome(cwdOverride)) : cwdSetting ? resolve(dirname(path), expandHome(cwdSetting)) : process.cwd();
+	if (!existsSync(cwd)) throw new Error(`${cwdOverride ? "--cwd" : `${path}: cwd`} ${cwd} does not exist`);
+	const name = optionalString(data, "name", path) ?? (basename(cwd).replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 64) || "paralrex");
+	if (!/^[A-Za-z0-9_.-]{1,64}$/.test(name)) throw new Error(`${path}: "name" may only contain letters, digits, ".", "_" and "-"`);
 	const thinking = optionalString(data, "thinking", path) ?? "medium";
 
 	const raw = data.agent ?? data.agents;

@@ -1,15 +1,15 @@
 # paralrex config: the coding agents to drive (up to four) and the project they all work on.
-# Put this at ./paralrex.toml or ~/.config/paralrex/config.toml, or pass --config FILE.
+# Put this at ./paralrex.toml (per project) or ~/.config/paralrex/config.toml (everywhere), or pass --config FILE.
 #
 # Each agent is a harness already installed and signed in on this machine, run over ACP:
 # claude-code, codex, antigravity (agy) or pi. Run `paralrex models` to see the model ids each offers.
 # Agents can edit files and run commands in `cwd`; their permission requests are approved automatically.
 
-# Names the Rex session and the saved transcripts.
-name = "paralrex"
+# The agents work in the folder you run paralrex in (or --cwd DIR). To pin a project instead:
+# cwd = "~/work/projects/my-app"     # relative paths resolve from this file's folder
 
-# The project. Relative paths resolve from this file's folder; defaults to this file's folder.
-cwd = "~/work/projects/my-app"
+# Names the Rex session and the saved transcripts. Defaults to the project folder's name.
+# name = "my-app"
 
 # Thinking level for every agent: off, minimal, low, medium, high, xhigh or max (each uses its closest level).
 thinking = "medium"

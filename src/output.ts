@@ -143,9 +143,14 @@ export class OutputPane {
 		if (cached && cached.key === key) return cached.lines;
 		const logical: string[] = [];
 		if (entry.role === "user") {
-			const tag = entry.status === "queued" ? ` ${style.gray}(queued)${style.reset}` : entry.status === "cancelled" ? ` ${style.gray}(dropped)${style.reset}` : entry.toAll ? ` ${style.gray}(to all)${style.reset}` : "";
-			logical.push(`${style.bold}${style.cyan}you${style.reset}${tag}`);
-			for (const segment of entry.segments) logical.push(...segment.text.split("\n"));
+			// Only the text goes to the agent; the tag is for you.
+			const tag = entry.status === "queued" ? "queued" : entry.status === "cancelled" ? "dropped" : entry.toAll ? "all" : "";
+			const lines = entry.segments.map((segment) => segment.text).join("").split("\n");
+			lines.forEach((line, i) => {
+				const lead = i === 0 ? `${style.cyan}›${style.reset} ` : "  ";
+				const suffix = i === lines.length - 1 && tag ? ` ${style.gray}· ${tag}${style.reset}` : "";
+				logical.push(`${lead}${style.bold}${line}${style.reset}${suffix}`);
+			});
 		} else if (entry.role === "notice") {
 			for (const segment of entry.segments) logical.push(`${style.gray}${style.italic}${segment.text}${style.reset}`);
 		} else {

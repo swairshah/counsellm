@@ -327,6 +327,11 @@ export class Hub {
 			case "new":
 				for (const i of valid(message.targets)) void this.#runners[i]!.newSession();
 				return;
+			case "shutdown":
+				this.log("shutdown requested from the input box");
+				for (const runner of this.#runners) runner.stop();
+				this.shutdown();
+				return;
 			case "model": {
 				const [i] = valid([message.agent]);
 				if (i !== undefined) void this.#runners[i]!.setModel(message.model);

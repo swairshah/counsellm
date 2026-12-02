@@ -18,9 +18,10 @@ pane each, with a single input box across the bottom:
 
 ```sh
 npm install
-cp paralrex.example.toml paralrex.toml   # set cwd to your project, pick the agents
+cp paralrex.example.toml ~/.config/paralrex/config.toml   # pick the agents (or ./paralrex.toml per project)
 bin/paralrex.mjs models                  # model ids each harness offers
-bin/paralrex.mjs                         # opens a Rex session named after the config (--here: a tab in this one)
+cd ~/work/my-app && paralrex             # agents work in the folder you start it in (or --cwd DIR);
+                                         # opens a Rex session named after it (--here: a new tab in this session)
 ```
 
 In the input box:
@@ -33,7 +34,8 @@ In the input box:
 | `/stop [/agent…]` | stop running turns and drop queued messages (all agents by default) |
 | `/new [/agent…]` | start new sessions (clears their panes) |
 | `/model /codex gpt-6.2-sol` | switch an agent's model |
-| `/help`, `/quit` | |
+| `/help` | list the commands |
+| `/exit` (or `/quit`) | close every pane and stop the agents |
 
 Tab completes commands, ↑/↓ recall earlier messages, Ctrl-J adds a line, Ctrl-C stops every agent.
 A message sent to a busy agent waits its turn. Agents' permission requests are approved automatically.

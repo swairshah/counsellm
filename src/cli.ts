@@ -18,9 +18,9 @@ import { OutputPane } from "./output.ts";
 const USAGE = `paralrex: drive several coding agents on one project from one input box, side by side in Rex.
 
 Usage:
-  paralrex [--config FILE] [--here] [--no-select]
-      Open the agents' panes and the input box, in a Rex session named after the config
-      (or in a new tab of the current session with --here).
+  paralrex [--config FILE] [--cwd DIR] [--here] [--no-select]
+      Open the agents' panes and the input box. The agents work in DIR, by default the folder you run
+      paralrex in. Opens a Rex session named after that folder (or a new tab here with --here).
   paralrex models [${HARNESS_IDS.join("|")}...]
       List the models each harness offers.
 
@@ -57,7 +57,9 @@ async function main(): Promise<void> {
 		allowPositionals: true,
 		options: {
 			config: { type: "string", short: "c" },
+			cwd: { type: "string" },
 			agent: { type: "string" },
+			above: { type: "string" },
 			here: { type: "boolean" },
 			"no-select": { type: "boolean" },
 			help: { type: "boolean", short: "h" },
@@ -73,20 +75,20 @@ async function main(): Promise<void> {
 			await listModels(positionals.slice(1));
 			process.exit(0);
 		case "hub":
-			await runHub(loadConfig(values.config));
+			await runHub(loadConfig(values.config, values.cwd));
 			return;
 		case "input":
-			await new InputBox(loadConfig(values.config)).start();
+			await new InputBox(loadConfig(values.config, values.cwd), values.above).start();
 			return;
 		case "output": {
-			const config = loadConfig(values.config);
+			const config = loadConfig(values.config, values.cwd);
 			const index = Number(values.agent ?? 0);
 			if (!Number.isInteger(index) || index < 0 || index >= config.agents.length) throw new Error(`--agent must be between 0 and ${config.agents.length - 1}`);
 			await new OutputPane(config, index).start();
 			return;
 		}
 		case "open": {
-			const config = loadConfig(values.config);
+			const config = loadConfig(values.config, values.cwd);
 			(await ensureHub(config)).destroy();
 			const { created } = await launchInRex(config, { here: values.here === true, select: values["no-select"] !== true });
 			console.log(

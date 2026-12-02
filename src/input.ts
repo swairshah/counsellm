@@ -1,7 +1,9 @@
 // The input box: one text box under the agents' panes. Plain text and /all go to every agent; /codex, /claude, /agy,
 // /pi (or whatever commands the config names) go to just that one, and several can be combined: /codex /agy fix it.
 
+import { execFile } from "node:child_process";
 import type { Socket } from "node:net";
+import { promisify } from "node:util";
 import type { Config } from "./config.ts";
 import { ensureHub } from "./launch.ts";
 import { type AgentInfo, type AgentStatus, type ClientMessage, type HubMessage, onLines, write } from "./protocol.ts";
@@ -13,14 +15,34 @@ const BUILTIN_COMMANDS = [
 	{ name: "new", usage: "/new [/agent…]", help: "start new sessions (clears their panes)" },
 	{ name: "model", usage: "/model /agent <model>", help: "switch an agent's model" },
 	{ name: "help", usage: "/help", help: "show the commands" },
-	{ name: "quit", usage: "/quit", help: "close paralrex (the Rex session)" },
+	{ name: "exit", usage: "/exit", help: "close every pane and stop the agents (also /quit)" },
 ];
+
+type Layout = { split?: { direction: string; ratio: number; before: Layout; after: Layout }; block_id?: string };
+
+/** The vertical split whose lower side is `block`, in `rex session inspect --json` output. */
+function findSplitAbove(session: { windows?: { layers?: { layout?: Layout }[] }[] }, block: string): { ratio: number } | undefined {
+	const visit = (node: Layout | undefined): { ratio: number } | undefined => {
+		const split = node?.split;
+		if (!split) return undefined;
+		if (split.direction === "vertical" && split.after.block_id === block) return { ratio: split.ratio };
+		return visit(split.before) ?? visit(split.after);
+	};
+	for (const window of session.windows ?? []) for (const layer of window.layers ?? []) {
+		const found = visit(layer.layout);
+		if (found) return found;
+	}
+	return undefined;
+}
+
+/** How tall the input box tries to be: the agents' status, up to two lines of input, and a hint. */
+const BOX_ROWS = 4;
 
 type Parsed =
 	| { kind: "send"; targets: number[]; text: string }
 	| { kind: "stop" | "new"; targets: number[] }
 	| { kind: "model"; agent: number; model: string }
-	| { kind: "help" | "quit" }
+	| { kind: "help" | "exit" }
 	| { kind: "error"; message: string };
 
 export class InputBox {
@@ -36,9 +58,13 @@ export class InputBox {
 	#historyAt = 0;
 	#ctrlC = false;
 	readonly #keys = new KeyReader();
+	/** The pane above this one in Rex, so the box can keep itself a few rows tall. */
+	readonly #above: string | undefined;
+	#sizedFor = -1;
 
-	constructor(config: Config) {
+	constructor(config: Config, above?: string) {
 		this.#config = config;
+		this.#above = above;
 		this.#agents = config.agents.map(({ index, label, command, harness }) => ({ index, label, command, harness }));
 	}
 
@@ -48,9 +74,55 @@ export class InputBox {
 			for (const key of this.#keys.feed(data)) this.#onKey(key);
 			this.#render();
 		});
-		process.stdout.on("resize", () => this.#render());
+		process.stdout.on("resize", () => {
+			this.#render();
+			void this.#keepHeight();
+		});
 		this.#render();
+		void this.#keepHeight();
 		await this.#connect();
+	}
+
+	/**
+	 * Keep the box about BOX_ROWS rows tall. Rex sizes splits by ratio, so with a large font the box can end up one or
+	 * two rows high; when that happens, move the border between it and the panes above.
+	 */
+	async #keepHeight(): Promise<void> {
+		const rows = process.stdout.rows || 0;
+		const self = process.env.REX_BLOCK;
+		if (!self || !this.#above || rows === 0 || (rows >= BOX_ROWS && rows <= BOX_ROWS + 2) || rows === this.#sizedFor) return;
+		this.#sizedFor = rows;
+		const run = promisify(execFile);
+		try {
+			// The split whose lower side is this box, and its current ratio.
+			const { stdout } = await run("rex", ["session", "inspect", "--json"]);
+			const split = findSplitAbove(JSON.parse(stdout), self);
+			if (!split) return;
+			// Scale the box's share so its rows come out at BOX_ROWS (pane chrome makes this approximate; the next
+			// resize event corrects it).
+			const share = Math.min(0.5, Math.max(0.02, ((1 - split.ratio) * BOX_ROWS) / rows));
+			const args = JSON.stringify({ direction: "vertical", before_block_id: this.#above, after_block_id: self, ratio: 1 - share });
+			await run("rex", ["api", "call", "-s", self, "session.resize_pane", args]);
+		} catch {}
+	}
+
+	async #exit(): Promise<void> {
+		this.#send({ type: "shutdown" });
+		const run = promisify(execFile);
+		const self = process.env.REX_BLOCK;
+		try {
+			if (self) {
+				// Close the tab holding the agents' panes and this box. With --here, the session's other tabs stay; when
+				// this is its only tab, end the session (closing the tab alone would leave it empty).
+				const { stdout } = await run("rex", ["session", "inspect", "--json"]);
+				const session = JSON.parse(stdout) as { session_id: string; windows?: { window_id: string; layers?: { layout?: Layout }[] }[] };
+				const windows = session.windows ?? [];
+				const mine = windows.find((window) => JSON.stringify(window.layers ?? []).includes(self));
+				if (windows.length <= 1 || !mine) await run("rex", ["kill", session.session_id]);
+				else await run("rex", ["window", "close", mine.window_id]);
+			}
+		} catch {}
+		process.exit(0);
 	}
 
 	async #connect(): Promise<void> {
@@ -125,7 +197,7 @@ export class InputBox {
 				return { kind: "help" };
 			case "quit":
 			case "exit":
-				return { kind: "quit" };
+				return { kind: "exit" };
 			case "stop":
 			case "new": {
 				const { targets } = leadingTargets(1);
@@ -162,8 +234,8 @@ export class InputBox {
 					].join("  ·  "),
 				};
 				break;
-			case "quit":
-				void this.#quit();
+			case "exit":
+				void this.#exit();
 				return;
 			case "send":
 				if (!this.#send({ type: "send", targets: parsed.targets, text: parsed.text })) return;
@@ -181,12 +253,6 @@ export class InputBox {
 		this.#historyAt = this.#history.length;
 		this.#input = "";
 		this.#cursor = 0;
-	}
-
-	async #quit(): Promise<void> {
-		const { execFile } = await import("node:child_process");
-		if (process.env.REX_BLOCK) execFile("rex", ["kill", this.#config.name], () => process.exit(0));
-		else process.exit(0);
 	}
 
 	/** Complete a /command at the cursor. */
@@ -309,14 +375,14 @@ export class InputBox {
 				} else if (this.#statuses.some((s) => s.busy || s.queued)) {
 					this.#send({ type: "stop", targets: this.#agents.map((a) => a.index) });
 					this.#notice = { level: "info", text: "Stopping every agent." };
-				} else if (this.#ctrlC) void this.#quit();
+				} else if (this.#ctrlC) void this.#exit();
 				else {
 					this.#ctrlC = true;
-					this.#notice = { level: "info", text: "Press Ctrl-C again to close paralrex." };
+					this.#notice = { level: "info", text: "Press Ctrl-C again to close every pane (same as /exit)." };
 				}
 				return;
 			case "ctrl-d":
-				if (!input) void this.#quit();
+				if (!input) void this.#exit();
 				return;
 		}
 	}
@@ -383,18 +449,26 @@ export class InputBox {
 		const statusLine = this.#connected ? agents : `${style.gray}connecting to the hub…${style.reset}`;
 
 		const input = this.#inputLines(width);
-		const inputRows = Math.max(1, Math.min(input.lines.length, height - 2));
-		const top = Math.max(0, Math.min(input.cursorRow - inputRows + 1, input.lines.length - inputRows));
 		const notice = this.#notice
 			? `${this.#notice.level === "error" ? style.red : style.gray}${this.#notice.text}${style.reset}`
 			: `${style.gray}Enter sends to all · /${this.#agents.map((a) => a.command).join(" /")} for one · Tab completes · /help${style.reset}`;
 
-		let frame = `${CSI}?2026h${CSI}?25l${CSI}H${fit(statusLine, width)}${CSI}K\r\n`;
-		for (let row = 0; row < inputRows; row++) frame += `${input.lines[top + row] ?? ""}${CSI}K\r\n`;
-		// any spare rows go between the input and the hint line
-		for (let row = inputRows + 2; row < height; row++) frame += `${CSI}K\r\n`;
-		frame += `${fit(notice, width)}${CSI}K${CSI}J`;
-		frame += `${CSI}${2 + input.cursorRow - top};${input.cursorCol + 1}H${CSI}?25h${CSI}?2026l`;
+		// Never draw more rows than the pane has (anything extra would scroll the status line away). The input comes
+		// first, then the status line, then the hint.
+		const showStatus = height >= 2;
+		const showNotice = height >= 3 || (height === 2 && this.#notice !== undefined);
+		const statusShown = showStatus && !(height === 2 && showNotice);
+		const inputRows = Math.max(1, Math.min(input.lines.length, height - (statusShown ? 1 : 0) - (showNotice ? 1 : 0)));
+		const top = Math.max(0, Math.min(input.cursorRow - inputRows + 1, input.lines.length - inputRows));
+		const rows: string[] = [];
+		if (statusShown) rows.push(fit(statusLine, width));
+		const inputStart = rows.length;
+		for (let row = 0; row < inputRows; row++) rows.push(input.lines[top + row] ?? "");
+		while (showNotice && rows.length < height - 1) rows.push("");
+		if (showNotice) rows.push(fit(notice, width));
+
+		let frame = `${CSI}?2026h${CSI}?25l${CSI}H${rows.map((row) => `${row}${CSI}K`).join("\r\n")}${CSI}J`;
+		frame += `${CSI}${inputStart + 1 + input.cursorRow - top};${input.cursorCol + 1}H${CSI}?25h${CSI}?2026l`;
 		process.stdout.write(frame);
 	}
 }

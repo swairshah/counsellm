@@ -17,7 +17,8 @@ export const CLI_PATH = fileURLToPath(new URL("./cli.ts", import.meta.url));
 export function selfCommand(config: Config, ...args: string[]): string[] {
 	// Rex starts panes with its own environment, so pass along a non-default state directory.
 	const env = process.env.PARALREX_HOME ? ["/usr/bin/env", `PARALREX_HOME=${process.env.PARALREX_HOME}`] : [];
-	return [...env, process.execPath, "--disable-warning=ExperimentalWarning", CLI_PATH, ...args, "--config", config.path];
+	// Pass the resolved project folder along, since Rex and the hub start in other folders.
+	return [...env, process.execPath, "--disable-warning=ExperimentalWarning", CLI_PATH, ...args, "--config", config.path, "--cwd", config.cwd];
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -97,7 +98,7 @@ export async function launchInRex(config: Config, options: { here: boolean; sele
 	await rex(["block", "rename", "-s", sessionId, firstBlock, first!.label]).catch(() => {});
 
 	// The input box first, across the whole width, then the other agents to the right of the first.
-	const input = JSON.parse(await rex(["split", "-s", sessionId, "-b", firstBlock, "--split=below", "--ratio=12", "--label", "input", "-c", config.cwd, "--json", ...command("input")]));
+	const input = JSON.parse(await rex(["split", "-s", sessionId, "-b", firstBlock, "--split=below", "--ratio=12", "--label", "input", "-c", config.cwd, "--json", ...command("input", "--above", firstBlock)]));
 	const inputBlock: string = input.block_ids[0];
 	let anchor = firstBlock;
 	for (const [i, agent] of rest.entries()) {
