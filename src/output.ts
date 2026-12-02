@@ -6,7 +6,7 @@ import type { Config } from "./config.ts";
 import { ensureHub } from "./launch.ts";
 import { type AgentInfo, type AgentStatus, type HubMessage, onLines, write } from "./protocol.ts";
 import type { Entry } from "./transcript.ts";
-import { AGENT_COLORS, enterScreen, fit, frame, type Key, KeyReader, programStatus, renderMarkdown, style, wrapLine } from "./tui.ts";
+import { agentColor, enterScreen, fit, frame, type Key, KeyReader, programStatus, renderMarkdown, style, wrapLine } from "./tui.ts";
 
 export class OutputPane {
 	readonly #config: Config;
@@ -162,7 +162,12 @@ export class OutputPane {
 			for (const segment of entry.segments) {
 				if (segment.kind === "text") logical.push(...renderMarkdown(segment.text.replace(/^\n+/, "")));
 				else if (segment.kind === "thought") for (const line of segment.text.trim().split("\n")) logical.push(`${style.gray}${style.italic}│ ${line}${style.reset}`);
-				else logical.push(`${style.gray}⚙ ${segment.text}${style.reset}`);
+				else {
+					// one row per tool call; long commands are cut
+					const text = segment.text.replace(/\s+/g, " ");
+					const room = Math.max(10, width - 3);
+					logical.push(`${style.gray}⚙ ${text.length > room ? `${text.slice(0, room - 1)}…` : text}${style.reset}`);
+				}
 			}
 			if (entry.status === "streaming") logical.push(entry.segments.length === 0 ? `${style.gray}working…${style.reset}` : `${style.gray}▍${style.reset}`);
 			if (entry.status === "cancelled") logical.push(`${style.gray}(stopped)${style.reset}`);
@@ -185,7 +190,7 @@ export class OutputPane {
 		const height = process.stdout.rows || 24;
 		const info = this.#agents[this.#index];
 		const label = info?.label ?? this.#config.agents[this.#index]?.label ?? "agent";
-		const color = AGENT_COLORS[this.#index] ?? "";
+		const color = agentColor(info?.harness ?? this.#config.agents[this.#index]?.harness);
 
 		const lines: string[] = [];
 		if (this.#entries.length === 0) lines.push("", ...wrapLine(`${style.gray}Nothing yet. Send with /${info?.command ?? this.#config.agents[this.#index]?.command} or /all in the input box.${style.reset}`, width - 2));

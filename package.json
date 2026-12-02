@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Chorus-style multi-model chat in Rex: one vertical tab per model, every message goes to all of them",
+  "description": "Drive Claude Code, Codex, Antigravity and Pi on one project from one input box, side by side in your terminal",
   "engines": {
     "node": ">=22.18.0"
   },
@@ -11,8 +11,7 @@
     "counsellm": "bin/counsellm.mjs"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "smol-toml": "^1.9.1",
@@ -22,5 +21,10 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/swairshah/counsellm"
   }
 }

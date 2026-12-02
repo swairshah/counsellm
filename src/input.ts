@@ -8,7 +8,7 @@ import type { Config } from "./config.ts";
 import { ghosttyCloseOwnTab, ghosttyResizeBelow } from "./ghostty.ts";
 import { ensureHub } from "./launch.ts";
 import { type AgentInfo, type AgentStatus, type ClientMessage, type HubMessage, onLines, write } from "./protocol.ts";
-import { AGENT_COLORS, enterScreen, fit, frame, type Key, KeyReader, stringWidth, style } from "./tui.ts";
+import { agentColor, enterScreen, fit, frame, type Key, KeyReader, stringWidth, style } from "./tui.ts";
 
 const BUILTIN_COMMANDS = [
 	{ name: "all", usage: "/all <message>", help: "send to every agent (same as no command)" },
@@ -262,7 +262,7 @@ export class InputBox {
 				return;
 			case "send":
 				if (!this.#send({ type: "send", targets: parsed.targets, text: parsed.text })) return;
-				this.#notice = { level: "info", text: `Sent to ${parsed.targets.length === this.#agents.length ? "all" : parsed.targets.map((i) => this.#agents[i]?.label).join(", ")}.` };
+				this.#notice = undefined;
 				break;
 			case "stop":
 			case "new":
@@ -439,7 +439,7 @@ export class InputBox {
 				// show the target commands in the agent's color
 				lines.push(`${lead}${text.replace(/(^|\s)(\/[a-z0-9_-]+)/gi, (whole, space: string, word: string) => {
 					const agent = this.#agentByCommand(word);
-					const color = agent ? (AGENT_COLORS[agent.index] ?? "") : word.toLowerCase() === "/all" ? style.bold : "";
+					const color = agent ? agentColor(agent.harness) : word.toLowerCase() === "/all" ? style.bold : "";
 					return color ? `${space}${color}${word}${style.reset}` : whole;
 				})}`);
 				start = end;
@@ -456,7 +456,7 @@ export class InputBox {
 		const agents = this.#agents
 			.map((agent) => {
 				const status = this.#statuses[agent.index];
-				const color = AGENT_COLORS[agent.index] ?? "";
+				const color = agentColor(agent.harness);
 				const state = !this.#connected
 					? ""
 					: status?.state === "error"

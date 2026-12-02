@@ -13,6 +13,8 @@ export const style = {
 	dim: `${CSI}2m`,
 	italic: `${CSI}3m`,
 	inverse: `${CSI}7m`,
+	underline: `${CSI}4m`,
+	noUnderline: `${CSI}24m`,
 	red: `${CSI}31m`,
 	cyan: `${CSI}36m`,
 	gray: `${CSI}90m`,
@@ -43,6 +45,8 @@ export function renderMarkdown(text: string): string[] {
 		}
 		out.push(
 			line
+				// links show their text only; file links from agents are long absolute paths
+				.replace(/\[([^\]]+)\]\((?:[^()]|\([^()]*\))+\)/g, `${style.underline}$1${style.noUnderline}`)
 				.replace(/\*\*([^*]+)\*\*/g, `${style.bold}$1${style.reset}`)
 				.replace(/`([^`]+)`/g, `${style.cyan}$1${style.reset}`),
 		);
@@ -185,8 +189,17 @@ export class KeyReader {
 }
 
 
-/** A color per agent pane. */
-export const AGENT_COLORS = [`${CSI}35m`, `${CSI}33m`, `${CSI}32m`, `${CSI}36m`];
+/** Each harness's color (256-color palette): Claude Code orange, Codex blue, Antigravity green, Pi grey. */
+const HARNESS_COLORS: Record<string, string> = {
+	"claude-code": `${CSI}38;5;208m`,
+	codex: `${CSI}38;5;39m`,
+	antigravity: `${CSI}38;5;71m`,
+	pi: `${CSI}38;5;250m`,
+};
+
+export function agentColor(harness: string | undefined): string {
+	return (harness && HARNESS_COLORS[harness]) || `${CSI}38;5;250m`;
+}
 
 /** Cut a styled line to `width` columns. */
 export function fit(line: string, width: number): string {
