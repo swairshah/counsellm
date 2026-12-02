@@ -149,7 +149,7 @@ export class OutputPane {
 		const logical: string[] = [];
 		if (entry.role === "user") {
 			// Only the text goes to the agent; the tag is for you.
-			const tag = entry.status === "queued" ? "queued" : entry.status === "cancelled" ? "dropped" : entry.toAll ? "all" : "";
+			const tag = [entry.toAll ? "all" : "", entry.status === "queued" ? "queued" : entry.status === "cancelled" ? "dropped" : (entry.via ?? "")].filter(Boolean).join(" · ");
 			const lines = entry.segments.map((segment) => segment.text).join("").split("\n");
 			lines.forEach((line, i) => {
 				const lead = i === 0 ? `${style.cyan}›${style.reset} ` : "  ";

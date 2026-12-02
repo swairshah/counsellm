@@ -15,6 +15,8 @@ export type Entry = {
 	error?: string;
 	/** For a user message: whether it went to every agent (/all) or just this one. */
 	toAll?: boolean;
+	/** For a user message: sent into a running turn (`steer`), or after stopping it (`interrupt`). */
+	via?: "steer" | "interrupt";
 	at: number;
 	/** Bumped on every change, so panes can cache what they rendered. */
 	rev: number;

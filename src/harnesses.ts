@@ -19,6 +19,8 @@ export type HarnessDefinition = {
 	candidates: string[][];
 	/** Used when no candidate is on PATH (npm adapters are fetched by `npx` on first use). */
 	fallback: string[];
+	/** Steers a running turn when sent another `session/prompt` (instead of supporting `_session/steering`). */
+	steerByPrompt?: boolean;
 	/** The default command that sends to this harness from the input box, as in `/codex fix the tests`. */
 	command: string;
 	install: string;
@@ -65,6 +67,7 @@ export const HARNESSES: Record<HarnessId, HarnessDefinition> = {
 	antigravity: {
 		id: "antigravity",
 		command: "agy",
+		steerByPrompt: true,
 		label: "Antigravity",
 		requiredProgram: "agy",
 		programEnvVars: [],

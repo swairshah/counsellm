@@ -76,13 +76,18 @@ below. The agents work in the folder you started it in.
 | `/all why is the login test flaky?` | same |
 | `/codex fix it` | sent to Codex only |
 | `/claude /agy review the fix` | sent to Claude Code and Antigravity |
+| `/codex! use sqlite instead` | interrupt Codex, then send this |
 | `/stop` | stop what every agent is doing (`/stop /codex` for just one) |
 | `/new` | start fresh sessions (`/new /claude` for just one) |
 | `/model /codex gpt-6.2-sol` | switch an agent's model |
 | `/exit` | close everything |
 
 **Tab** completes commands, **↑ / ↓** bring back earlier messages, **Ctrl-J** adds a new line, **Ctrl-C** stops every
-agent. A message sent to an agent that's still busy waits its turn.
+agent.
+
+**Busy agents get steered, not interrupted.** A message sent to an agent that's still working is slipped into what
+it's doing, so it can change course without starting over (Claude Code, Codex and Antigravity; Pi queues it for
+when it's done). Add `!` to interrupt instead: `/codex! …`, or `/all! …` for everyone.
 
 In an agent's pane, **PgUp / PgDn** and the arrow keys scroll, and **End** jumps back to the latest output.
 

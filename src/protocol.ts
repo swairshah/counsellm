@@ -30,7 +30,8 @@ export type HubMessage =
 export type ClientMessage =
 	| { type: "hello"; role: "output"; agent: number }
 	| { type: "hello"; role: "input" }
-	| { type: "send"; targets: number[]; text: string }
+	/** `interrupt`: stop what the targets are doing first, instead of steering them. */
+	| { type: "send"; targets: number[]; text: string; interrupt?: boolean }
 	| { type: "stop"; targets: number[] }
 	| { type: "new"; targets: number[] }
 	| { type: "model"; agent: number; model: string }

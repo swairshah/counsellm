@@ -12,7 +12,7 @@ import { agentColor, enterScreen, fit, frame, type Key, KeyReader, stringWidth, 
 
 const BUILTIN_COMMANDS = [
 	{ name: "all", usage: "/all <message>", help: "send to every agent (same as no command)" },
-	{ name: "stop", usage: "/stop [/agent…]", help: "stop running turns and drop queued messages" },
+	{ name: "stop", usage: "/stop [/agent…]", help: "interrupt: stop running turns and drop queued messages" },
 	{ name: "new", usage: "/new [/agent…]", help: "start new sessions (clears their panes)" },
 	{ name: "model", usage: "/model /agent <model>", help: "switch an agent's model" },
 	{ name: "help", usage: "/help", help: "show the commands" },
@@ -40,7 +40,7 @@ function findSplitAbove(session: { windows?: { layers?: { layout?: Layout }[] }[
 const BOX_ROWS = 4;
 
 type Parsed =
-	| { kind: "send"; targets: number[]; text: string }
+	| { kind: "send"; targets: number[]; text: string; interrupt: boolean }
 	| { kind: "stop" | "new"; targets: number[] }
 	| { kind: "model"; agent: number; model: string }
 	| { kind: "help" | "exit" }
@@ -196,22 +196,27 @@ export class InputBox {
 	#parse(raw: string): Parsed {
 		const text = raw.trim();
 		const all = this.#agents.map((agent) => agent.index);
-		if (!text.startsWith("/")) return { kind: "send", targets: all, text };
+		if (!text.startsWith("/")) return { kind: "send", targets: all, text, interrupt: false };
 		const words = text.split(/\s+/);
 		const first = words[0]!.slice(1).toLowerCase();
-		const leadingTargets = (start: number): { targets: number[]; rest: number } => {
+		// `/codex!` (or `/all!`) interrupts instead of steering
+		const leadingTargets = (start: number): { targets: number[]; rest: number; interrupt: boolean } => {
 			const targets: number[] = [];
+			let interrupt = false;
 			let i = start;
 			for (; i < words.length; i++) {
-				if (words[i]!.toLowerCase() === "/all") {
-					targets.push(...all);
-					continue;
+				const word = words[i]!.toLowerCase();
+				const bang = word.endsWith("!") && word.length > 2;
+				const name = bang ? word.slice(0, -1) : word;
+				if (name === "/all") targets.push(...all);
+				else {
+					const agent = name.startsWith("/") ? this.#agentByCommand(name) : undefined;
+					if (!agent) break;
+					targets.push(agent.index);
 				}
-				const agent = words[i]!.startsWith("/") ? this.#agentByCommand(words[i]!) : undefined;
-				if (!agent) break;
-				targets.push(agent.index);
+				interrupt ||= bang;
 			}
-			return { targets: [...new Set(targets)], rest: i };
+			return { targets: [...new Set(targets)], rest: i, interrupt };
 		};
 		const restText = (from: number) => text.replace(new RegExp(`^(?:\\S+\\s*){${from}}`), "").trim();
 
@@ -233,11 +238,11 @@ export class InputBox {
 				return { kind: "model", agent: agent.index, model };
 			}
 		}
-		const { targets, rest } = leadingTargets(0);
+		const { targets, rest, interrupt } = leadingTargets(0);
 		if (targets.length === 0) return { kind: "error", message: `Unknown command ${words[0]}. Try /help.` };
 		const message = restText(rest);
 		if (!message) return { kind: "error", message: "Type a message after the command." };
-		return { kind: "send", targets, text: message };
+		return { kind: "send", targets, text: message, interrupt };
 	}
 
 	#submit(): void {
@@ -253,6 +258,7 @@ export class InputBox {
 					level: "info",
 					text: [
 						`${this.#agents.map((a) => `/${a.command}`).join(" ")} <msg> send to one (combine them: /${this.#agents[0]?.command} /${this.#agents[1]?.command ?? this.#agents[0]?.command} <msg>)`,
+						"a busy agent is steered by default; /agent! <msg> (or /all!) interrupts it instead",
 						...BUILTIN_COMMANDS.map((c) => `${c.usage}  ${c.help}`),
 					].join("  ·  "),
 				};
@@ -261,7 +267,7 @@ export class InputBox {
 				void this.#exit();
 				return;
 			case "send":
-				if (!this.#send({ type: "send", targets: parsed.targets, text: parsed.text })) return;
+				if (!this.#send({ type: "send", targets: parsed.targets, text: parsed.text, interrupt: parsed.interrupt })) return;
 				this.#notice = undefined;
 				break;
 			case "stop":
@@ -437,9 +443,10 @@ export class InputBox {
 					cursorCol = 2 + stringWidth(text.slice(0, this.#cursor - start));
 				}
 				// show the target commands in the agent's color
-				lines.push(`${lead}${text.replace(/(^|\s)(\/[a-z0-9_-]+)/gi, (whole, space: string, word: string) => {
-					const agent = this.#agentByCommand(word);
-					const color = agent ? agentColor(agent.harness) : word.toLowerCase() === "/all" ? style.bold : "";
+				lines.push(`${lead}${text.replace(/(^|\s)(\/[a-z0-9_-]+!?)/gi, (whole, space: string, word: string) => {
+					const name = word.replace(/!$/, "");
+					const agent = this.#agentByCommand(name);
+					const color = agent ? agentColor(agent.harness) : name.toLowerCase() === "/all" ? style.bold : "";
 					return color ? `${space}${color}${word}${style.reset}` : whole;
 				})}`);
 				start = end;

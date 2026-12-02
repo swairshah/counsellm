@@ -5,7 +5,7 @@
 import { appendFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
-import { AcpConnection, type Session } from "./acp.ts";
+import { AcpConnection, type ContentBlock, type Session, type Update } from "./acp.ts";
 import { type AgentConfig, type Config, logPath, socketPath, statePath } from "./config.ts";
 import { closestThinkingLevel, HARNESSES } from "./harnesses.ts";
 import { type AgentStatus, type ClientMessage, connect, type HubMessage, onLines, write } from "./protocol.ts";
@@ -28,6 +28,72 @@ type HubCallbacks = {
 	log(line: string): void;
 };
 
+/**
+ * One running turn: the prompts in flight for it (more than one when steering by prompt) and the reply entry that
+ * new output goes into (a new one after each steering message).
+ */
+class Turn {
+	readonly connection: AcpConnection;
+	readonly session: Session;
+	reply: Entry;
+	readonly #changed: (entry: Entry) => void;
+	readonly #tools = new Map<string, { entry: Entry; index: number }>();
+	readonly #inFlight = new Set<Promise<string>>();
+	#lastStopReason = "end_turn";
+	#onSettled: ((stopReason: string) => void) | undefined;
+
+	constructor(connection: AcpConnection, session: Session, reply: Entry, changed: (entry: Entry) => void) {
+		this.connection = connection;
+		this.session = session;
+		this.reply = reply;
+		this.#changed = changed;
+	}
+
+	/** Wait for a prompt of this turn; the turn ends when none are left. */
+	track(prompt: Promise<string>): void {
+		this.#inFlight.add(prompt);
+		prompt
+			.then((stopReason) => (this.#lastStopReason = stopReason))
+			.catch((error: unknown) => {
+				this.#error ??= error;
+			})
+			.finally(() => {
+				this.#inFlight.delete(prompt);
+				if (this.#inFlight.size === 0) this.#onSettled?.(this.#lastStopReason);
+			});
+	}
+
+	#error: unknown;
+
+	settled(): Promise<string> {
+		return new Promise((resolve, reject) => {
+			this.#onSettled = (stopReason) => (this.#error !== undefined ? reject(this.#error) : resolve(stopReason));
+			if (this.#inFlight.size === 0) this.#onSettled(this.#lastStopReason);
+		});
+	}
+
+	apply(update: Update): void {
+		const reply = this.reply;
+		if (update.kind === "text" || update.kind === "thought") appendSegment(reply, update.kind, update.text);
+		else if (update.kind === "tool") {
+			const failed = update.status === "failed" ? " (failed)" : "";
+			const known = this.#tools.get(update.toolCallId);
+			if (!known) {
+				appendSegment(reply, "tool", `${(update.title ?? "tool call").split("\n")[0]}${failed}`);
+				this.#tools.set(update.toolCallId, { entry: reply, index: reply.segments.length - 1 });
+			} else {
+				const segment = known.entry.segments[known.index];
+				if (!segment || (!update.title && !failed)) return;
+				segment.text = `${(update.title ?? segment.text.replace(/ \(failed\)$/, "")).split("\n")[0]}${failed}`;
+				known.entry.rev++;
+				this.#changed(known.entry);
+				return;
+			}
+		} else return;
+		this.#changed(reply);
+	}
+}
+
 /** One agent: a harness process with one ongoing session, and a queue of messages for it. */
 class AgentRunner {
 	readonly config: AgentConfig;
@@ -38,7 +104,7 @@ class AgentRunner {
 	#connection: Promise<AcpConnection> | undefined;
 	#session: Promise<Session> | undefined;
 	readonly #queue: { user: Entry; text: string }[] = [];
-	#active: { connection: AcpConnection; session: Session } | undefined;
+	#turn: Turn | undefined;
 	#pumping = false;
 	status: AgentStatus = { state: "starting" };
 
@@ -51,7 +117,7 @@ class AgentRunner {
 	}
 
 	#setStatus(status: Partial<AgentStatus>): void {
-		this.status = { ...this.status, ...status, queued: this.#queue.length, busy: this.#active !== undefined };
+		this.status = { ...this.status, ...status, queued: this.#queue.length, busy: this.#turn !== undefined };
 		this.#hub.statuses();
 	}
 
@@ -106,13 +172,69 @@ class AgentRunner {
 		this.#hub.entry(this.config.index, entry, true);
 	}
 
-	send(text: string, toAll: boolean): void {
-		const user = newEntry({ role: "user", segments: [{ kind: "text", text }], status: "queued", toAll });
+	/**
+	 * Send a message. When the agent is busy it steers the running turn if the agent can take that (Claude Code and
+	 * Codex through `_session/steering`, Antigravity through a second prompt); otherwise it waits its turn.
+	 * `interrupt` stops the running turn and drops anything queued first.
+	 */
+	send(text: string, toAll: boolean, interrupt = false): void {
+		if (interrupt && (this.#turn || this.#queue.length)) {
+			this.stop();
+			this.#enqueue(text, toAll, "interrupt");
+			return;
+		}
+		if (this.#turn) {
+			void this.#steer(text, toAll);
+			return;
+		}
+		this.#enqueue(text, toAll);
+	}
+
+	#enqueue(text: string, toAll: boolean, via?: Entry["via"]): void {
+		const user = newEntry({ role: "user", segments: [{ kind: "text", text }], status: "queued", toAll, via });
 		this.transcript.entries.push(user);
 		this.#queue.push({ user, text });
 		this.#hub.entry(this.config.index, user, true);
 		this.#setStatus({});
 		void this.#pump();
+	}
+
+	async #steer(text: string, toAll: boolean): Promise<void> {
+		const turn = this.#turn;
+		if (!turn) return this.#enqueue(text, toAll);
+		const blocks: ContentBlock[] = [{ type: "text", text }];
+		if (turn.connection.canSteer) {
+			let outcome: "injected" | "promptRequired" = "promptRequired";
+			try {
+				outcome = await turn.connection.steer(turn.session, blocks);
+			} catch (error) {
+				this.#hub.log(`${this.config.label}: steering failed (${errorMessage(error)}); queueing instead`);
+			}
+			if (outcome === "injected" && this.#turn === turn) this.#steered(turn, text, toAll);
+			else this.#enqueue(text, toAll);
+			return;
+		}
+		if (HARNESSES[this.config.harness].steerByPrompt) {
+			// A second prompt steers the running one: the first returns, the second carries the turn on.
+			this.#steered(turn, text, toAll);
+			turn.track(turn.connection.prompt(turn.session, blocks, (update) => turn.apply(update)));
+			return;
+		}
+		this.#enqueue(text, toAll);
+	}
+
+	/** Show a steering message, and send what the agent says next into a new reply below it. */
+	#steered(turn: Turn, text: string, toAll: boolean): void {
+		const previous = turn.reply;
+		previous.status = "done";
+		previous.rev++;
+		this.#hub.entry(this.config.index, previous, true);
+		const user = newEntry({ role: "user", segments: [{ kind: "text", text }], status: "done", toAll, via: "steer" });
+		const reply = newEntry({ role: "assistant", segments: [], status: "streaming" });
+		this.transcript.entries.push(user, reply);
+		turn.reply = reply;
+		this.#hub.entry(this.config.index, user, true);
+		this.#hub.entry(this.config.index, reply, true);
 	}
 
 	async #pump(): Promise<void> {
@@ -129,39 +251,27 @@ class AgentRunner {
 		user.status = "done";
 		user.rev++;
 		this.#hub.entry(this.config.index, user, true);
-		const reply = newEntry({ role: "assistant", segments: [], status: "streaming" });
-		this.transcript.entries.push(reply);
-		this.#hub.entry(this.config.index, reply, true);
-		const tools = new Map<string, number>();
+		const first = newEntry({ role: "assistant", segments: [], status: "streaming" });
+		this.transcript.entries.push(first);
+		this.#hub.entry(this.config.index, first, true);
+		let turn: Turn | undefined;
 		try {
 			const session = await this.#getSession();
 			const connection = await this.#getConnection();
-			this.#active = { connection, session };
+			turn = new Turn(connection, session, first, (entry) => this.#hub.entry(this.config.index, entry));
+			this.#turn = turn;
 			this.#setStatus({ state: "ready" });
-			const stopReason = await connection.prompt(session, [{ type: "text", text }], (update) => {
-				if (update.kind === "text" || update.kind === "thought") appendSegment(reply, update.kind, update.text);
-				else if (update.kind === "tool") {
-					const at = tools.get(update.toolCallId);
-					const failed = update.status === "failed" ? " (failed)" : "";
-					if (at === undefined) {
-						appendSegment(reply, "tool", `${(update.title ?? "tool call").split("\n")[0]}${failed}`);
-						tools.set(update.toolCallId, reply.segments.length - 1);
-					} else {
-						const segment = reply.segments[at];
-						if (!segment || (!update.title && !failed)) return;
-						segment.text = `${(update.title ?? segment.text.replace(/ \(failed\)$/, "")).split("\n")[0]}${failed}`;
-						reply.rev++;
-					}
-				} else return;
-				this.#hub.entry(this.config.index, reply);
-			});
-			reply.status = stopReason === "cancelled" ? "cancelled" : "done";
+			turn.track(connection.prompt(session, [{ type: "text", text }], (update) => turn!.apply(update)));
+			const stopReason = await turn.settled();
+			turn.reply.status = stopReason === "cancelled" ? "cancelled" : "done";
 		} catch (error) {
+			const reply = turn?.reply ?? first;
 			reply.status = "error";
 			reply.error = errorMessage(error);
 			this.#hub.log(`${this.config.label}: ${reply.error}`);
 		} finally {
-			this.#active = undefined;
+			if (this.#turn === turn) this.#turn = undefined;
+			const reply = turn?.reply ?? first;
 			reply.rev++;
 			this.#hub.entry(this.config.index, reply, true);
 			this.#setStatus({});
@@ -176,7 +286,7 @@ class AgentRunner {
 			user.rev++;
 			this.#hub.entry(this.config.index, user, true);
 		}
-		if (this.#active) this.#active.connection.cancel(this.#active.session.id);
+		if (this.#turn) this.#turn.connection.cancel(this.#turn.session.id);
 		this.#setStatus({});
 	}
 
@@ -319,7 +429,7 @@ export class Hub {
 				const targets = valid(message.targets);
 				if (!message.text.trim() || targets.length === 0) return;
 				const toAll = targets.length === this.#runners.length && targets.length > 1;
-				for (const i of targets) this.#runners[i]!.send(message.text, toAll);
+				for (const i of targets) this.#runners[i]!.send(message.text, toAll, message.interrupt === true);
 				this.log(`sent to ${targets.map((i) => this.config.agents[i]!.command).join(", ")}`);
 				return;
 			}

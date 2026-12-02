@@ -136,6 +136,8 @@ export class AcpConnection {
 	supportsImages = false;
 	canResume = false;
 	canLoad = false;
+	/** Whether the agent takes `_session/steering`: a message injected into the running turn. */
+	canSteer = false;
 
 	readonly #child: ChildProcess;
 	readonly #pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
@@ -188,6 +190,7 @@ export class AcpConnection {
 			connection.supportsImages = obj(capabilities.promptCapabilities).image === true;
 			connection.canResume = isObject(obj(capabilities.sessionCapabilities).resume);
 			connection.canLoad = capabilities.loadSession === true;
+			connection.canSteer = obj(obj(init._meta).steering).supported === true;
 			return connection;
 		} catch (error) {
 			connection.close();
@@ -328,6 +331,15 @@ export class AcpConnection {
 		} finally {
 			if (this.#listeners.get(session.id) === onUpdate) this.#listeners.delete(session.id);
 		}
+	}
+
+	/**
+	 * Inject a message into the session's running turn. `injected`: the running `prompt()` carries on with it;
+	 * `promptRequired`: no turn was running, so send it as a normal prompt.
+	 */
+	async steer(session: Session, prompt: ContentBlock[]): Promise<"injected" | "promptRequired"> {
+		const response = obj(await this.#request("_session/steering", { sessionId: session.id, prompt, _meta: { steering: { idleBehavior: "promptRequired" } } }));
+		return response.outcome === "injected" ? "injected" : "promptRequired";
 	}
 
 	cancel(sessionId: string): void {
