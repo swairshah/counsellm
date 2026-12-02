@@ -1,26 +1,37 @@
-// Messages between the hub (which talks to the models) and the panes (one per Rex tab), as JSON lines over a Unix socket.
+// Messages between the hub (which runs the harnesses) and the panes (one output pane per agent, one input box), as
+// JSON lines over a Unix socket.
 
 import { createConnection, type Socket } from "node:net";
-import type { MessageNode } from "./conversation.ts";
+import type { Entry } from "./transcript.ts";
 
-export type ModelInfo = { index: number; label: string; model: string };
+export type AgentInfo = { index: number; label: string; command: string; harness: string };
 
-export type ModelStatus = { state: "starting" | "ready" | "error"; message?: string; busy?: boolean };
+export type AgentStatus = {
+	state: "starting" | "ready" | "error";
+	message?: string;
+	busy?: boolean;
+	queued?: number;
+	/** The model the harness is using now, and the ones it offers (for /model). */
+	model?: string;
+	models?: string[];
+};
 
 export type HubMessage =
-	| { type: "init"; name: string; cwd: string; models: ModelInfo[]; thread: MessageNode[]; statuses: ModelStatus[] }
-	/** The pane's whole thread, after it changed shape (a message was sent or the conversation was reset). */
-	| { type: "thread"; thread: MessageNode[] }
-	/** A node changed (streamed text, a new status). Panes ignore nodes that aren't in their thread. */
-	| { type: "node"; node: MessageNode }
-	| { type: "statuses"; statuses: ModelStatus[] }
+	| { type: "init"; name: string; cwd: string; agents: AgentInfo[]; statuses: AgentStatus[] }
+	/** An agent's whole transcript (sent to its output pane on connect and after /new). */
+	| { type: "entries"; agent: number; entries: Entry[] }
+	/** One entry changed or was added. */
+	| { type: "entry"; agent: number; entry: Entry }
+	| { type: "statuses"; statuses: AgentStatus[] }
 	| { type: "notice"; level: "info" | "error"; text: string };
 
-export type PaneMessage =
-	| { type: "hello"; index: number }
-	| { type: "send"; text: string }
-	| { type: "stop" }
-	| { type: "new" };
+export type ClientMessage =
+	| { type: "hello"; role: "output"; agent: number }
+	| { type: "hello"; role: "input" }
+	| { type: "send"; targets: number[]; text: string }
+	| { type: "stop"; targets: number[] }
+	| { type: "new"; targets: number[] }
+	| { type: "model"; agent: number; model: string };
 
 /** Read JSON lines from a socket. */
 export function onLines(socket: Socket, handle: (message: unknown) => void): void {
@@ -40,7 +51,7 @@ export function onLines(socket: Socket, handle: (message: unknown) => void): voi
 	});
 }
 
-export function write(socket: Socket, message: HubMessage | PaneMessage): void {
+export function write(socket: Socket, message: HubMessage | ClientMessage): void {
 	if (!socket.destroyed) socket.write(`${JSON.stringify(message)}\n`);
 }
 

@@ -26,7 +26,8 @@ function startHub(config: Config): void {
 	mkdirSync(dirname(logPath(config)), { recursive: true });
 	const log = openSync(logPath(config), "a");
 	const [program, ...args] = selfCommand(config, "hub");
-	spawn(program!, args, { detached: true, stdio: ["ignore", log, log], cwd: config.cwd }).unref();
+	const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("REX_")));
+	spawn(program!, args, { detached: true, stdio: ["ignore", log, log], cwd: config.cwd, env }).unref();
 }
 
 /**
@@ -67,19 +68,20 @@ async function rex(args: string[]): Promise<string> {
 type Launched = { sessionId: string; created: boolean };
 
 /**
- * Open one Rex tab with every model side by side, one pane each. By default the tab goes in its own session, named
- * after the config; with `here`, it is added to the session paralrex runs in.
+ * Open the agents side by side in one Rex tab, with the input box across the bottom. By default the tab goes in its
+ * own session, named after the config; with `here`, it's added to the session paralrex runs in.
  */
 export async function launchInRex(config: Config, options: { here: boolean; select: boolean }): Promise<Launched> {
-	const paneCommand = (index: number) => ["--", ...selfCommand(config, "pane", "--index", String(index))];
-	const [first, ...rest] = config.models;
+	const command = (...args: string[]) => ["--", ...selfCommand(config, ...args)];
+	const output = (index: number) => command("output", "--agent", String(index));
+	const [first, ...rest] = config.agents;
 	let sessionId: string;
 	let firstBlock: string;
 
 	if (options.here) {
 		if (!process.env.REX_BLOCK) throw new Error("--here only works inside Rex");
 		sessionId = JSON.parse(await rex(["whoami", "--json"])).session_id;
-		const window = JSON.parse(await rex(["window", "new", "-s", sessionId, config.name, "-c", config.cwd, "--json", ...paneCommand(0)]));
+		const window = JSON.parse(await rex(["window", "new", "-s", sessionId, config.name, "-c", config.cwd, "--json", ...output(0)]));
 		firstBlock = window.block_ids[0];
 	} else {
 		const listed = JSON.parse(await rex(["ls", "--json"])) as { sessions?: { session_id: string; label?: string }[] };
@@ -88,23 +90,23 @@ export async function launchInRex(config: Config, options: { here: boolean; sele
 			if (options.select) await selectInApp(existing.session_id);
 			return { sessionId: existing.session_id, created: false };
 		}
-		const created = JSON.parse(await rex(["new", config.name, "--window", config.name, "-c", config.cwd, "--json", ...paneCommand(0)]));
+		const created = JSON.parse(await rex(["new", config.name, "--window", config.name, "-c", config.cwd, "--json", ...output(0)]));
 		sessionId = created.session_id;
 		firstBlock = created.initial_windows[0].block_ids[0];
 	}
 	await rex(["block", "rename", "-s", sessionId, firstBlock, first!.label]).catch(() => {});
 
-	// Split the rightmost pane each time, so the models end up in equal columns, in config order.
+	// The input box first, across the whole width, then the other agents to the right of the first.
+	const input = JSON.parse(await rex(["split", "-s", sessionId, "-b", firstBlock, "--split=below", "--ratio=12", "--label", "input", "-c", config.cwd, "--json", ...command("input")]));
+	const inputBlock: string = input.block_ids[0];
 	let anchor = firstBlock;
-	for (const [i, model] of rest.entries()) {
+	for (const [i, agent] of rest.entries()) {
 		const remaining = rest.length - i;
 		const ratio = Math.round((100 * remaining) / (remaining + 1));
-		const split = JSON.parse(
-			await rex(["split", "-s", sessionId, "-b", anchor, "--split=right", `--ratio=${ratio}`, "--label", model.label, "--focus=false", "-c", config.cwd, "--json", ...paneCommand(model.index)]),
-		);
+		const split = JSON.parse(await rex(["split", "-s", sessionId, "-b", anchor, "--split=right", `--ratio=${ratio}`, "--label", agent.label, "--focus=false", "-c", config.cwd, "--json", ...output(agent.index)]));
 		anchor = split.block_ids[0];
 	}
-	await rex(["focus", "-s", sessionId, firstBlock]).catch(() => {});
+	await rex(["focus", "-s", sessionId, inputBlock]).catch(() => {});
 	if (options.select && !options.here) await selectInApp(sessionId);
 	return { sessionId, created: true };
 }

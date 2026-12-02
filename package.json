@@ -15,7 +15,6 @@
     "test": "node --test test/*.test.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "^1.4.0",
     "smol-toml": "^1.9.1",
     "string-width": "^9.0.0",
     "wrap-ansi": "^10.0.2"

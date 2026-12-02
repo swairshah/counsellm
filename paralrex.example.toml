@@ -1,30 +1,29 @@
-# paralrex config: up to three models. Each message goes to all of them.
+# paralrex config: the coding agents to drive (up to four) and the project they all work on.
 # Put this at ./paralrex.toml or ~/.config/paralrex/config.toml, or pass --config FILE.
 #
-# Models are called through pi, with pi's logins (~/.pi/agent/auth.json) and custom models (~/.pi/agent/models.json).
-# Run `paralrex models [filter]` to list the ones you can use.
+# Each agent is a harness already installed and signed in on this machine, run over ACP:
+# claude-code, codex, antigravity (agy) or pi. Run `paralrex models` to see the model ids each offers.
+# Agents can edit files and run commands in `cwd`; their permission requests are approved automatically.
 
-# Names the Rex session and the saved conversation.
+# Names the Rex session and the saved transcripts.
 name = "paralrex"
 
-# Thinking level for every model: off, minimal, low, medium, high or xhigh (pi clamps it to what each model supports).
+# The project. Relative paths resolve from this file's folder; defaults to this file's folder.
+cwd = "~/work/projects/my-app"
+
+# Thinking level for every agent: off, minimal, low, medium, high, xhigh or max (each uses its closest level).
 thinking = "medium"
 
-# Plain chat by default. To let the models use pi's tools in a folder (no confirmation is asked), list them:
-# tools = ["read", "bash", "edit", "write"]
-# cwd = "~/work/some-project"    # relative paths resolve from this file's folder
+[[agent]]
+harness = "claude-code"
+model = "opus"            # optional: the harness's default model otherwise
+# command = "claude"      # the input-box command for this agent (defaults: claude, codex, agy, pi)
+# label = "Claude Code"   # the pane title
 
-# system_prompt = "You are a helpful assistant."
+[[agent]]
+harness = "codex"
+model = "gpt-6.2-sol"
 
-[[model]]
-model = "anthropic/claude-opus-5-5"   # provider/model-id, as pi names it
-label = "Opus"                          # the pane title (optional)
-
-[[model]]
-model = "openai-codex/gpt-6.2-sol"
-label = "GPT Sol"
-
-[[model]]
-model = "google/gemini-3.8-flash"
-label = "Gemini Flash"
-# thinking = "high"                     # per-model override
+[[agent]]
+harness = "antigravity"
+# thinking = "high"       # per-agent override

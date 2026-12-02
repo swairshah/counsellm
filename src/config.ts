@@ -1,38 +1,36 @@
-// paralrex's configuration: one TOML file naming up to three models, each one any model pi can use.
+// paralrex's configuration: one TOML file naming the harnesses to drive (up to four) and the project they work on.
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parse } from "smol-toml";
+import { HARNESS_IDS, HARNESSES, isHarnessId, type HarnessId } from "./harnesses.ts";
 
-export const MAX_MODELS = 3;
+export const MAX_AGENTS = 4;
 
-export type ModelConfig = {
-	/** Position in the config, which is also the tab's position. */
+export type AgentConfig = {
+	/** Position in the config, which is also the pane's position. */
 	index: number;
-	/** A pi model as `provider/model-id`, such as `anthropic/claude-opus-4-5`. */
-	model: string;
-	/** The tab title. */
+	harness: HarnessId;
+	/** The harness's own model id, such as `opus` or `gpt-6.2-sol`. Left out: the harness's default. */
+	model?: string;
+	/** The command that sends to this agent from the input box: `/codex …`. */
+	command: string;
+	/** The pane title. */
 	label: string;
-	/** Overrides the top-level thinking level for this model. */
 	thinking?: string;
 };
 
 export type Config = {
 	/** The config file's absolute path. */
 	path: string;
-	/** Names the Rex session and the saved conversation. */
+	/** Names the Rex session and the saved state. */
 	name: string;
-	/** The working directory for the models' tools (when `tools` are enabled). */
+	/** The project the harnesses work in. */
 	cwd: string;
 	thinking: string;
-	/** pi tools the models may use in `cwd`, such as read, bash, edit, write. Empty for plain chat. */
-	tools: string[];
-	systemPrompt: string;
-	models: ModelConfig[];
+	agents: AgentConfig[];
 };
-
-export const DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant. Answer clearly and concisely; use Markdown when it helps.";
 
 export const DEFAULT_CONFIG_PATHS = [join(process.cwd(), "paralrex.toml"), join(homedir(), ".config", "paralrex", "config.toml")];
 
@@ -54,6 +52,9 @@ function optionalString(table: Record<string, unknown>, key: string, where: stri
 	return value.trim();
 }
 
+/** Commands the input box uses itself. */
+export const RESERVED_COMMANDS = ["all", "stop", "new", "help", "model", "quit"];
+
 export function loadConfig(explicitPath?: string): Config {
 	const path = findConfigPath(explicitPath);
 	let data: Record<string, unknown>;
@@ -69,31 +70,39 @@ export function loadConfig(explicitPath?: string): Config {
 	const cwd = cwdSetting ? resolve(dirname(path), expandHome(cwdSetting)) : dirname(path);
 	if (!existsSync(cwd)) throw new Error(`${path}: cwd ${cwd} does not exist`);
 	const thinking = optionalString(data, "thinking", path) ?? "medium";
-	const tools = data.tools ?? [];
-	if (!Array.isArray(tools) || tools.some((tool) => typeof tool !== "string")) throw new Error(`${path}: "tools" must be a list of pi tool names, such as ["read", "bash"]`);
-	const systemPrompt = optionalString(data, "system_prompt", path) ?? DEFAULT_SYSTEM_PROMPT;
 
-	const rawModels = data.model ?? data.models;
-	if (!Array.isArray(rawModels) || rawModels.length === 0) throw new Error(`${path}: add at least one [[model]] table`);
-	if (rawModels.length > MAX_MODELS) throw new Error(`${path}: at most ${MAX_MODELS} models are supported (found ${rawModels.length})`);
+	const raw = data.agent ?? data.agents;
+	if (!Array.isArray(raw) || raw.length === 0) throw new Error(`${path}: add at least one [[agent]] table`);
+	if (raw.length > MAX_AGENTS) throw new Error(`${path}: at most ${MAX_AGENTS} agents are supported (found ${raw.length})`);
 
-	const models = rawModels.map((raw, index): ModelConfig => {
-		const where = `${path}: model ${index + 1}`;
-		if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${where} must be a table`);
-		const table = raw as Record<string, unknown>;
+	const agents = raw.map((entry, index): AgentConfig => {
+		const where = `${path}: agent ${index + 1}`;
+		if (typeof entry !== "object" || entry === null || Array.isArray(entry)) throw new Error(`${where} must be a table`);
+		const table = entry as Record<string, unknown>;
+		const harness = optionalString(table, "harness", where);
+		if (!harness || !isHarnessId(harness)) throw new Error(`${where}: "harness" must be one of ${HARNESS_IDS.join(", ")}`);
 		const model = optionalString(table, "model", where);
-		if (!model || !model.includes("/")) throw new Error(`${where}: "model" must be provider/model-id, such as anthropic/claude-opus-4-5 (run \`paralrex models\`)`);
+		const command = (optionalString(table, "command", where) ?? HARNESSES[harness].command).replace(/^\//, "").toLowerCase();
+		if (!/^[a-z0-9_-]+$/.test(command)) throw new Error(`${where}: "command" may only contain letters, digits, "_" and "-"`);
+		if (RESERVED_COMMANDS.includes(command)) throw new Error(`${where}: "/${command}" is reserved; pick another "command"`);
 		return {
 			index,
+			harness,
 			model,
-			label: optionalString(table, "label", where) ?? model.slice(model.indexOf("/") + 1),
+			command,
+			label: optionalString(table, "label", where) ?? (model ? `${HARNESSES[harness].label} · ${model}` : HARNESSES[harness].label),
 			thinking: optionalString(table, "thinking", where),
 		};
 	});
-	return { path, name, cwd: isAbsolute(cwd) ? cwd : resolve(cwd), thinking, tools: tools as string[], systemPrompt, models };
+	const seen = new Set<string>();
+	for (const agent of agents) {
+		if (seen.has(agent.command)) throw new Error(`${path}: two agents use /${agent.command}; give one a different "command"`);
+		seen.add(agent.command);
+	}
+	return { path, name, cwd, thinking, agents };
 }
 
-/** Where paralrex keeps its socket, logs and saved conversations. */
+/** Where paralrex keeps its socket, logs and saved transcripts. */
 export function stateDir(): string {
 	return process.env.PARALREX_HOME ?? join(homedir(), ".paralrex");
 }
@@ -102,8 +111,8 @@ export function socketPath(config: Config): string {
 	return join(stateDir(), "run", `${config.name}.sock`);
 }
 
-export function conversationPath(config: Config): string {
-	return join(stateDir(), "conversations", `${config.name}.json`);
+export function statePath(config: Config): string {
+	return join(stateDir(), "state", `${config.name}.json`);
 }
 
 export function logPath(config: Config): string {

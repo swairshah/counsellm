@@ -1,115 +1,235 @@
-// The hub: one background process per config. It owns the conversation and calls the models through pi, and the
-// panes (one per model, side by side in a Rex tab) connect to it over a Unix socket. A message sent from a pane goes
-// to every model with that pane's history.
+// The hub: one background process per config. It runs one harness per agent (Claude Code, Codex, Antigravity, Pi)
+// over ACP, each with its own ongoing session in the project folder, and routes what you type in the input box to
+// one, some or all of them. Output panes and the input box connect to it over a Unix socket.
 
 import { appendFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
-import { type Config, conversationPath, logPath, type ModelConfig, socketPath } from "./config.ts";
-import { appendSegment, Conversation, type MessageNode, nodeText } from "./conversation.ts";
-import { assistantTextMessage, type PiMessage, resolveModel, runTurn, type Turn } from "./models.ts";
-import { connect, type HubMessage, type ModelStatus, onLines, type PaneMessage, write } from "./protocol.ts";
+import { AcpConnection, type Session } from "./acp.ts";
+import { type AgentConfig, type Config, logPath, socketPath, statePath } from "./config.ts";
+import { closestThinkingLevel, HARNESSES } from "./harnesses.ts";
+import { type AgentStatus, type ClientMessage, connect, type HubMessage, onLines, write } from "./protocol.ts";
+import { type AgentTranscript, agentKey, appendSegment, type Entry, loadTranscripts, newEntry, saveTranscripts } from "./transcript.ts";
 
 /** The hub exits this long after the last pane disconnects. */
 const IDLE_EXIT_MS = 30_000;
-/** Streamed changes to a node are sent to panes at most this often. */
-const NODE_THROTTLE_MS = 40;
+/** Streamed changes to an entry are sent to panes at most this often. */
+const ENTRY_THROTTLE_MS = 40;
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * The history a model is sent, as Chorus does it: the user messages and the chosen replies on the path, with every
- * reply an ordinary assistant turn (including its tool calls and results), whichever model wrote it.
- */
-function historyMessages(path: MessageNode[]): PiMessage[] {
-	const out: PiMessage[] = [];
-	for (const node of path) {
-		if (node.role === "user") out.push({ role: "user", content: [{ type: "text", text: nodeText(node) }], timestamp: node.at });
-		else if (node.status === "done" && node.messages?.length) out.push(...node.messages);
-		else out.push(assistantTextMessage(nodeText(node) || "(no reply)", node.at, node.by));
-	}
-	return out;
-}
+type HubCallbacks = {
+	entry(agent: number, entry: Entry, now?: boolean): void;
+	entries(agent: number): void;
+	statuses(): void;
+	save(): void;
+	log(line: string): void;
+};
 
-/** One configured model. */
-class ModelRunner {
-	readonly config: ModelConfig;
-	readonly #hub: Config;
-	#turn: Turn | undefined;
-	status: ModelStatus = { state: "starting" };
+/** One agent: a harness process with one ongoing session, and a queue of messages for it. */
+class AgentRunner {
+	readonly config: AgentConfig;
+	readonly transcript: AgentTranscript;
+	readonly #cwd: string;
+	readonly #thinking: string;
+	readonly #hub: HubCallbacks;
+	#connection: Promise<AcpConnection> | undefined;
+	#session: Promise<Session> | undefined;
+	readonly #queue: { user: Entry; text: string }[] = [];
+	#active: { connection: AcpConnection; session: Session } | undefined;
+	#pumping = false;
+	status: AgentStatus = { state: "starting" };
 
-	constructor(config: ModelConfig, hub: Config) {
+	constructor(config: AgentConfig, transcript: AgentTranscript, cwd: string, thinking: string, hub: HubCallbacks) {
 		this.config = config;
+		this.transcript = transcript;
+		this.#cwd = cwd;
+		this.#thinking = config.thinking ?? thinking;
 		this.#hub = hub;
 	}
 
-	/** Check the model exists and pi can sign in to it, so configuration errors show up before the first message. */
-	async check(): Promise<void> {
+	#setStatus(status: Partial<AgentStatus>): void {
+		this.status = { ...this.status, ...status, queued: this.#queue.length, busy: this.#active !== undefined };
+		this.#hub.statuses();
+	}
+
+	async #getConnection(): Promise<AcpConnection> {
+		const existing = this.#connection && (await this.#connection.catch(() => undefined));
+		if (existing?.alive) return existing;
+		this.#session = undefined;
+		const started = AcpConnection.start(HARNESSES[this.config.harness], this.#cwd, (line) => this.#hub.log(line));
+		this.#connection = started;
+		return started;
+	}
+
+	/** The agent's session: resumed from last time when the harness can, otherwise a new one. */
+	#getSession(): Promise<Session> {
+		this.#session ??= (async () => {
+			const connection = await this.#getConnection();
+			let session = this.transcript.sessionId ? await connection.resumeSession(this.transcript.sessionId) : undefined;
+			if (!session) {
+				if (this.transcript.sessionId) this.#notice("Started a new session; the harness couldn't reopen the previous one, so it doesn't remember the turns above.");
+				session = await connection.newSession();
+			}
+			await this.#configure(connection, session);
+			this.transcript.sessionId = session.id;
+			this.#hub.save();
+			return session;
+		})();
+		this.#session.catch(() => (this.#session = undefined));
+		return this.#session;
+	}
+
+	async #configure(connection: AcpConnection, session: Session): Promise<void> {
+		if (this.config.model) await connection.setModel(session, this.config.model);
+		const level = closestThinkingLevel(session.thinking, this.#thinking);
+		if (level !== undefined) await connection.setThinking(session, level);
+		this.#setStatus({ state: "ready", message: undefined, model: session.currentModel, models: session.models.map((model) => model.id) });
+	}
+
+	/** Start the harness and open the session ahead of the first message, so problems show up right away. */
+	async start(): Promise<void> {
 		try {
-			await resolveModel(this.config.model);
-			this.status = { state: "ready" };
+			await this.#getSession();
 		} catch (error) {
-			this.status = { state: "error", message: errorMessage(error) };
+			this.#setStatus({ state: "error", message: errorMessage(error) });
 		}
 	}
 
-	/** Answer `text` after `history`, writing the reply into `reply`. */
-	async run(history: PiMessage[], text: string, reply: MessageNode, changed: () => void): Promise<void> {
-		const model = await resolveModel(this.config.model);
-		reply.by = { api: model.api, provider: model.provider, model: model.id };
-		const tools = new Map<string, number>();
-		const turn = runTurn({
-			model,
-			thinking: this.config.thinking ?? this.#hub.thinking,
-			tools: this.#hub.tools,
-			cwd: this.#hub.cwd,
-			systemPrompt: this.#hub.systemPrompt,
-			history,
-			text,
-			onEvent: (event) => {
-				if (event.kind === "text" || event.kind === "thought") appendSegment(reply, event.kind, event.text);
-				else if (event.kind === "tool-start") {
-					appendSegment(reply, "tool", event.title);
-					tools.set(event.toolCallId, reply.segments.length - 1);
-				} else if (event.kind === "tool-end") {
-					const segment = reply.segments[tools.get(event.toolCallId) ?? -1];
-					if (!segment || !event.failed) return;
-					segment.text += " (failed)";
-					reply.rev++;
-				}
-				changed();
-			},
-		});
-		this.#turn = turn;
+	#notice(text: string): void {
+		const entry = newEntry({ role: "notice", segments: [{ kind: "text", text }], status: "done" });
+		this.transcript.entries.push(entry);
+		this.#hub.entry(this.config.index, entry, true);
+	}
+
+	send(text: string, toAll: boolean): void {
+		const user = newEntry({ role: "user", segments: [{ kind: "text", text }], status: "queued", toAll });
+		this.transcript.entries.push(user);
+		this.#queue.push({ user, text });
+		this.#hub.entry(this.config.index, user, true);
+		this.#setStatus({});
+		void this.#pump();
+	}
+
+	async #pump(): Promise<void> {
+		if (this.#pumping) return;
+		this.#pumping = true;
 		try {
-			const result = await turn.result;
-			reply.messages = result.messages;
-			reply.status = result.status;
-			if (result.error) reply.error = result.error;
+			for (let next = this.#queue.shift(); next; next = this.#queue.shift()) await this.#run(next.user, next.text);
 		} finally {
-			this.#turn = undefined;
+			this.#pumping = false;
 		}
 	}
 
-	cancel(): void {
-		this.#turn?.abort();
+	async #run(user: Entry, text: string): Promise<void> {
+		user.status = "done";
+		user.rev++;
+		this.#hub.entry(this.config.index, user, true);
+		const reply = newEntry({ role: "assistant", segments: [], status: "streaming" });
+		this.transcript.entries.push(reply);
+		this.#hub.entry(this.config.index, reply, true);
+		const tools = new Map<string, number>();
+		try {
+			const session = await this.#getSession();
+			const connection = await this.#getConnection();
+			this.#active = { connection, session };
+			this.#setStatus({ state: "ready" });
+			const stopReason = await connection.prompt(session, [{ type: "text", text }], (update) => {
+				if (update.kind === "text" || update.kind === "thought") appendSegment(reply, update.kind, update.text);
+				else if (update.kind === "tool") {
+					const at = tools.get(update.toolCallId);
+					const failed = update.status === "failed" ? " (failed)" : "";
+					if (at === undefined) {
+						appendSegment(reply, "tool", `${(update.title ?? "tool call").split("\n")[0]}${failed}`);
+						tools.set(update.toolCallId, reply.segments.length - 1);
+					} else {
+						const segment = reply.segments[at];
+						if (!segment || (!update.title && !failed)) return;
+						segment.text = `${(update.title ?? segment.text.replace(/ \(failed\)$/, "")).split("\n")[0]}${failed}`;
+						reply.rev++;
+					}
+				} else return;
+				this.#hub.entry(this.config.index, reply);
+			});
+			reply.status = stopReason === "cancelled" ? "cancelled" : "done";
+		} catch (error) {
+			reply.status = "error";
+			reply.error = errorMessage(error);
+			this.#hub.log(`${this.config.label}: ${reply.error}`);
+		} finally {
+			this.#active = undefined;
+			reply.rev++;
+			this.#hub.entry(this.config.index, reply, true);
+			this.#setStatus({});
+			this.#hub.save();
+		}
+	}
+
+	/** Stop the running turn and drop queued messages. */
+	stop(): void {
+		for (const { user } of this.#queue.splice(0)) {
+			user.status = "cancelled";
+			user.rev++;
+			this.#hub.entry(this.config.index, user, true);
+		}
+		if (this.#active) this.#active.connection.cancel(this.#active.session.id);
+		this.#setStatus({});
+	}
+
+	/** Start a new session; the transcript is cleared. */
+	async newSession(): Promise<void> {
+		this.stop();
+		const previous = this.#session;
+		this.#session = (async () => {
+			await previous?.catch(() => {});
+			const connection = await this.#getConnection();
+			const session = await connection.newSession();
+			await this.#configure(connection, session);
+			return session;
+		})();
+		this.#session.catch(() => (this.#session = undefined));
+		try {
+			const session = await this.#session;
+			this.transcript.sessionId = session.id;
+			this.transcript.entries = [];
+			this.#hub.entries(this.config.index);
+			this.#hub.save();
+		} catch (error) {
+			this.#setStatus({ state: "error", message: errorMessage(error) });
+		}
+	}
+
+	async setModel(model: string): Promise<void> {
+		try {
+			const session = await this.#getSession();
+			const connection = await this.#getConnection();
+			const match =
+				session.models.find((m) => m.id === model) ??
+				session.models.find((m) => m.id.toLowerCase().includes(model.toLowerCase()) || m.name.toLowerCase().includes(model.toLowerCase()));
+			if (!match) throw new Error(`${this.config.label} has no model matching "${model}". It offers: ${session.models.map((m) => m.id).join(", ")}`);
+			await connection.setModel(session, match.id);
+			this.#setStatus({ model: session.currentModel });
+			this.#notice(`Model: ${match.name}`);
+		} catch (error) {
+			this.#notice(errorMessage(error));
+		}
+	}
+
+	close(): void {
+		void this.#connection?.then((connection) => connection.close()).catch(() => {});
 	}
 }
 
-/** What panes need of a node: everything but the model transcript. */
-function paneView(node: MessageNode): MessageNode {
-	const { messages: _messages, ...view } = node;
-	return view;
-}
+type Client = { role: "output"; agent: number } | { role: "input" };
 
 export class Hub {
 	readonly config: Config;
-	readonly #conversation: Conversation;
-	readonly #runners: ModelRunner[];
-	readonly #panes = new Map<Socket, number>();
-	readonly #pendingNodes = new Map<string, MessageNode>();
+	readonly #transcripts: Record<string, AgentTranscript>;
+	readonly #runners: AgentRunner[];
+	readonly #clients = new Map<Socket, Client>();
+	readonly #pending = new Map<string, { agent: number; entry: Entry }>();
 	#flushTimer: NodeJS.Timeout | undefined;
 	#saveTimer: NodeJS.Timeout | undefined;
 	#idleTimer: NodeJS.Timeout | undefined;
@@ -117,8 +237,19 @@ export class Hub {
 
 	constructor(config: Config) {
 		this.config = config;
-		this.#conversation = Conversation.load(conversationPath(config), config.models.length);
-		this.#runners = config.models.map((model) => new ModelRunner(model, config));
+		this.#transcripts = loadTranscripts(statePath(config));
+		const callbacks: HubCallbacks = {
+			entry: (agent, entry, now) => this.#queueEntry(agent, entry, now),
+			entries: (agent) => this.#sendEntries(agent),
+			statuses: () => this.#broadcast({ type: "statuses", statuses: this.#statuses() }),
+			save: () => this.#scheduleSave(),
+			log: (line) => this.log(line),
+		};
+		this.#runners = config.agents.map((agent) => {
+			const key = agentKey(agent.index, agent.harness);
+			this.#transcripts[key] ??= { entries: [] };
+			return new AgentRunner(agent, this.#transcripts[key]!, config.cwd, config.thinking, callbacks);
+		});
 	}
 
 	log(line: string): void {
@@ -146,135 +277,86 @@ export class Hub {
 			server.listen(path, () => resolve());
 		});
 		this.#server = server;
-		this.log(`hub listening on ${path} for ${this.config.models.map((m) => m.model).join(", ")}`);
+		this.log(`hub listening on ${path} for ${this.config.agents.map((a) => a.harness).join(", ")} in ${this.config.cwd}`);
 		this.#armIdleExit();
-		for (const runner of this.#runners) void runner.check().then(() => this.#broadcastStatuses());
+		for (const runner of this.#runners) void runner.start();
 		return true;
 	}
 
-	#statuses(): ModelStatus[] {
+	#statuses(): AgentStatus[] {
 		return this.#runners.map((runner) => runner.status);
 	}
 
 	#accept(socket: Socket): void {
 		socket.on("error", () => {});
 		socket.on("close", () => {
-			this.#panes.delete(socket);
+			this.#clients.delete(socket);
 			this.#armIdleExit();
 		});
-		onLines(socket, (message) => this.#onPaneMessage(socket, message as PaneMessage));
+		onLines(socket, (message) => this.#onMessage(socket, message as ClientMessage));
 	}
 
-	#onPaneMessage(socket: Socket, message: PaneMessage): void {
-		if (message.type === "hello") {
-			const index = Math.max(0, Math.min(this.config.models.length - 1, message.index));
-			this.#panes.set(socket, index);
-			clearTimeout(this.#idleTimer);
-			write(socket, {
-				type: "init",
-				name: this.config.name,
-				cwd: this.config.cwd,
-				models: this.config.models.map(({ index, label, model }) => ({ index, label, model })),
-				thread: this.#conversation.thread(index).map(paneView),
-				statuses: this.#statuses(),
-			});
-			return;
-		}
-		const index = this.#panes.get(socket);
-		if (index === undefined) return;
+	#onMessage(socket: Socket, message: ClientMessage): void {
+		const valid = (targets: number[]) => targets.filter((i) => Number.isInteger(i) && i >= 0 && i < this.#runners.length);
 		switch (message.type) {
-			case "send":
-				this.#send(index, socket, message.text);
+			case "hello": {
+				const client: Client = message.role === "output" ? { role: "output", agent: Math.max(0, Math.min(this.#runners.length - 1, message.agent)) } : { role: "input" };
+				this.#clients.set(socket, client);
+				clearTimeout(this.#idleTimer);
+				write(socket, {
+					type: "init",
+					name: this.config.name,
+					cwd: this.config.cwd,
+					agents: this.config.agents.map(({ index, label, command, harness }) => ({ index, label, command, harness })),
+					statuses: this.#statuses(),
+				});
+				if (client.role === "output") write(socket, { type: "entries", agent: client.agent, entries: this.#runners[client.agent]!.transcript.entries });
 				return;
+			}
+			case "send": {
+				const targets = valid(message.targets);
+				if (!message.text.trim() || targets.length === 0) return;
+				const toAll = targets.length === this.#runners.length && targets.length > 1;
+				for (const i of targets) this.#runners[i]!.send(message.text, toAll);
+				this.log(`sent to ${targets.map((i) => this.config.agents[i]!.command).join(", ")}`);
+				return;
+			}
 			case "stop":
-				for (const runner of this.#runners) runner.cancel();
+				for (const i of valid(message.targets)) this.#runners[i]!.stop();
 				return;
 			case "new":
-				if (this.#busy()) {
-					write(socket, { type: "notice", level: "error", text: "Wait for the replies to finish, or /stop them first." });
-					return;
-				}
-				this.#conversation.reset();
-				this.#broadcastThreads();
-				this.#scheduleSave();
+				for (const i of valid(message.targets)) void this.#runners[i]!.newSession();
 				return;
+			case "model": {
+				const [i] = valid([message.agent]);
+				if (i !== undefined) void this.#runners[i]!.setModel(message.model);
+				return;
+			}
 		}
 	}
 
-	#busy(): boolean {
-		for (const node of this.#conversation.nodes.values()) if (node.status === "streaming") return true;
-		return false;
+	#queueEntry(agent: number, entry: Entry, now = false): void {
+		this.#pending.set(entry.id, { agent, entry });
+		if (now) this.#flush();
+		else this.#flushTimer ??= setTimeout(() => this.#flush(), ENTRY_THROTTLE_MS);
 	}
 
-	/** Send `text` to every model, continuing the thread of the pane it was typed in. */
-	#send(from: number, socket: Socket, text: string): void {
-		if (!text.trim()) return;
-		if (this.#busy()) {
-			write(socket, { type: "notice", level: "error", text: "Still answering. Wait for the replies, or /stop them." });
-			return;
-		}
-		const conversation = this.#conversation;
-		const parent = conversation.heads[from] ?? null;
-		const history = historyMessages(conversation.path(parent));
-		const user = conversation.add({ parent, role: "user", segments: [{ kind: "text", text }], status: "done", sentFrom: from });
-		const replies = this.#runners.map((runner) => {
-			const reply = conversation.add({ parent: user.id, role: "assistant", segments: [], status: "streaming", model: runner.config.index, modelLabel: runner.config.label });
-			conversation.heads[runner.config.index] = reply.id;
-			return reply;
-		});
-		this.log(`message from pane ${from + 1} (${history.length} earlier messages) to ${replies.length} models`);
-		this.#broadcastThreads();
-		queueMicrotask(() => this.#broadcastStatuses());
-		this.#scheduleSave();
-
-		this.#runners.forEach((runner, i) => {
-			const reply = replies[i]!;
-			const changed = () => this.#queueNode(reply);
-			runner.status = { ...runner.status, busy: true };
-			runner
-				.run(history, text, reply, changed)
-				.catch((error: unknown) => {
-					reply.status = "error";
-					reply.error = errorMessage(error);
-					reply.rev++;
-					this.log(`${runner.config.label}: ${reply.error}`);
-				})
-				.finally(() => {
-					runner.status = { ...runner.status, busy: false };
-					reply.rev++;
-					this.#queueNode(reply, true);
-					this.#broadcastStatuses();
-					this.#scheduleSave();
-				});
-		});
-	}
-
-	#queueNode(node: MessageNode, now = false): void {
-		this.#pendingNodes.set(node.id, node);
-		if (now) {
-			this.#flushNodes();
-			return;
-		}
-		this.#flushTimer ??= setTimeout(() => this.#flushNodes(), NODE_THROTTLE_MS);
-	}
-
-	#flushNodes(): void {
+	#flush(): void {
 		clearTimeout(this.#flushTimer);
 		this.#flushTimer = undefined;
-		for (const node of this.#pendingNodes.values()) this.#broadcast({ type: "node", node: paneView(node) });
-		this.#pendingNodes.clear();
+		for (const { agent, entry } of this.#pending.values()) {
+			for (const [socket, client] of this.#clients) if (client.role === "output" && client.agent === agent) write(socket, { type: "entry", agent, entry });
+		}
+		this.#pending.clear();
+	}
+
+	#sendEntries(agent: number): void {
+		const entries = this.#runners[agent]!.transcript.entries;
+		for (const [socket, client] of this.#clients) if (client.role === "output" && client.agent === agent) write(socket, { type: "entries", agent, entries });
 	}
 
 	#broadcast(message: HubMessage): void {
-		for (const socket of this.#panes.keys()) write(socket, message);
-	}
-
-	#broadcastThreads(): void {
-		for (const [socket, index] of this.#panes) write(socket, { type: "thread", thread: this.#conversation.thread(index).map(paneView) });
-	}
-
-	#broadcastStatuses(): void {
-		this.#broadcast({ type: "statuses", statuses: this.#statuses() });
+		for (const socket of this.#clients.keys()) write(socket, message);
 	}
 
 	#scheduleSave(): void {
@@ -284,17 +366,21 @@ export class Hub {
 
 	#save(): void {
 		try {
-			this.#conversation.save(conversationPath(this.config));
+			saveTranscripts(statePath(this.config), this.#transcripts);
 		} catch (error) {
-			this.log(`could not save the conversation: ${errorMessage(error)}`);
+			this.log(`could not save transcripts: ${errorMessage(error)}`);
 		}
+	}
+
+	#busy(): boolean {
+		return this.#runners.some((runner) => runner.status.busy || (runner.status.queued ?? 0) > 0);
 	}
 
 	#armIdleExit(): void {
 		clearTimeout(this.#idleTimer);
-		if (this.#panes.size > 0) return;
+		if (this.#clients.size > 0) return;
 		this.#idleTimer = setTimeout(() => {
-			if (this.#panes.size === 0 && !this.#busy()) this.shutdown();
+			if (this.#clients.size === 0 && !this.#busy()) this.shutdown();
 			else this.#armIdleExit();
 		}, IDLE_EXIT_MS);
 	}
@@ -303,7 +389,7 @@ export class Hub {
 		this.log("hub exiting");
 		clearTimeout(this.#saveTimer);
 		this.#save();
-		for (const runner of this.#runners) runner.cancel();
+		for (const runner of this.#runners) runner.close();
 		this.#server?.close();
 		try {
 			unlinkSync(socketPath(this.config));

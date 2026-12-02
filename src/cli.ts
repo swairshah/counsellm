@@ -1,31 +1,55 @@
-// paralrex: Chorus-style multi-model chat in Rex.
+// paralrex: drive several coding agents (Claude Code, Codex, Antigravity, Pi) on one project from one input box, with
+// each agent's output in its own Rex pane.
 //
-//   paralrex [--config FILE] [--here]   open one Rex tab per configured model
-//   paralrex models [FILTER]            list the models pi can use (provider/model-id)
-//   paralrex pane --index N             (run by Rex) the chat UI for one model's tab
-//   paralrex hub                        (started automatically) the background process that talks to the models
+//   paralrex [--config FILE] [--here]   open the panes
+//   paralrex models [HARNESS...]        list the models each installed harness offers
+//   paralrex input | output --agent N   (run by Rex) the input box and the output panes
+//   paralrex hub                        (started automatically) the background process that runs the harnesses
 
 import { parseArgs } from "node:util";
+import { AcpConnection } from "./acp.ts";
 import { loadConfig } from "./config.ts";
+import { HARNESS_IDS, HARNESSES, isHarnessId } from "./harnesses.ts";
 import { runHub } from "./hub.ts";
+import { InputBox } from "./input.ts";
 import { ensureHub, launchInRex } from "./launch.ts";
-import { listModels } from "./models.ts";
-import { Pane } from "./pane.ts";
+import { OutputPane } from "./output.ts";
 
-const USAGE = `paralrex: send every message to up to three models at once, side by side in one Rex tab.
+const USAGE = `paralrex: drive several coding agents on one project from one input box, side by side in Rex.
 
 Usage:
-  paralrex [--config FILE] [--here]   open the models (in a session named after the config, or a new tab --here)
-           [--no-select]              don't switch the Rex app to the new session
-  paralrex models [FILTER]            list the models pi can use, as provider/model-id
-  paralrex help
+  paralrex [--config FILE] [--here] [--no-select]
+      Open the agents' panes and the input box, in a Rex session named after the config
+      (or in a new tab of the current session with --here).
+  paralrex models [${HARNESS_IDS.join("|")}...]
+      List the models each harness offers.
+
+In the input box: plain text or /all goes to every agent; /claude, /codex, /agy, /pi go to one
+(combine them: /codex /agy …). /stop, /new, /model /agent <model>, /help, /quit.
 
 The config is ./paralrex.toml or ~/.config/paralrex/config.toml. See paralrex.example.toml.`;
 
-async function printModels(filter?: string): Promise<void> {
-	const models = await listModels(filter);
-	if (models.length === 0) console.log(filter ? `No models matching "${filter}". Log in with \`pi\` (/login) or set an API key.` : "pi has no models with credentials. Log in with `pi` (/login) or set an API key.");
-	for (const model of models) console.log(model);
+async function listModels(harnesses: string[]): Promise<void> {
+	for (const id of harnesses.length ? harnesses : [...HARNESS_IDS]) {
+		if (!isHarnessId(id)) {
+			console.log(`${id}: unknown harness (known: ${HARNESS_IDS.join(", ")})\n`);
+			continue;
+		}
+		const harness = HARNESSES[id];
+		console.log(`${harness.label} (harness = "${id}")`);
+		let connection: AcpConnection | undefined;
+		try {
+			connection = await AcpConnection.start(harness, process.cwd(), () => {});
+			const session = await connection.newSession();
+			for (const model of session.models) console.log(`  model = "${model.id}"${model.name !== model.id ? `   # ${model.name}` : ""}`);
+			if (session.thinking.length) console.log(`  thinking levels: ${session.thinking.map((level) => level.id).join(", ")}`);
+		} catch (error) {
+			console.log(`  unavailable: ${(error as Error).message}`);
+		} finally {
+			connection?.close();
+		}
+		console.log();
+	}
 }
 
 async function main(): Promise<void> {
@@ -33,42 +57,41 @@ async function main(): Promise<void> {
 		allowPositionals: true,
 		options: {
 			config: { type: "string", short: "c" },
-			index: { type: "string" },
+			agent: { type: "string" },
 			here: { type: "boolean" },
 			"no-select": { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
 	const command = positionals[0] ?? "open";
-
+	if (values.help || command === "help") {
+		console.log(USAGE);
+		return;
+	}
 	switch (command) {
-		case "help":
-			console.log(USAGE);
-			return;
 		case "models":
-			await printModels(positionals[1]);
+			await listModels(positionals.slice(1));
 			process.exit(0);
 		case "hub":
 			await runHub(loadConfig(values.config));
 			return;
-		case "pane": {
+		case "input":
+			await new InputBox(loadConfig(values.config)).start();
+			return;
+		case "output": {
 			const config = loadConfig(values.config);
-			const index = Number(values.index ?? 0);
-			if (!Number.isInteger(index) || index < 0 || index >= config.models.length) throw new Error(`--index must be between 0 and ${config.models.length - 1}`);
-			await new Pane(config, index).start();
+			const index = Number(values.agent ?? 0);
+			if (!Number.isInteger(index) || index < 0 || index >= config.agents.length) throw new Error(`--agent must be between 0 and ${config.agents.length - 1}`);
+			await new OutputPane(config, index).start();
 			return;
 		}
 		case "open": {
-			if (values.help) {
-				console.log(USAGE);
-				return;
-			}
 			const config = loadConfig(values.config);
 			(await ensureHub(config)).destroy();
 			const { created } = await launchInRex(config, { here: values.here === true, select: values["no-select"] !== true });
 			console.log(
 				created
-					? `Opened ${config.models.map((model) => model.label).join(" | ")} side by side in Rex${values.here ? "" : ` session "${config.name}"`}.`
+					? `Opened ${config.agents.map((agent) => agent.label).join(" | ")} with an input box, working in ${config.cwd}.`
 					: `Rex session "${config.name}" is already open; switched to it. Close it with: rex kill ${config.name}`,
 			);
 			return;

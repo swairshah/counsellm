@@ -1,43 +1,51 @@
 # paralrex
 
-Chorus-style multi-model chat in [Rex](https://www.superlogical.com/rex). Up to three models sit side by side in one
-Rex tab. Every message goes to all of them, and the pane you type in decides the history they all get.
+Drive several coding agents on one project from one place, in [Rex](https://www.superlogical.com/rex).
 
-Models are called through [pi](https://github.com/earendil-works/pi)'s SDK, so any model pi can use works, with pi's
-logins (`~/.pi/agent/auth.json`) and custom models (`~/.pi/agent/models.json`). No extra API keys.
+Each agent (Claude Code, Codex, Antigravity, Pi) runs its own ongoing session in the project folder, through the
+harness already installed and signed in on this machine (over ACP; no API keys). Their output sits side by side, one
+pane each, with a single input box across the bottom:
+
+```
+┌ Claude Code ─────┐┌ Codex ───────────┐┌ Antigravity ─────┐
+│ …                ││ …                ││ …                │
+└──────────────────┘└──────────────────┘└──────────────────┘
+ ● /claude ready   ● /codex working   ● /agy ready
+ › /codex /agy fix the failing test
+```
 
 ## Use
 
 ```sh
 npm install
-cp paralrex.example.toml ~/.config/paralrex/config.toml   # or ./paralrex.toml
-bin/paralrex.mjs models [filter]   # models pi can use, as provider/model-id
-bin/paralrex.mjs                   # opens a Rex session named after the config
-bin/paralrex.mjs --here            # or a new tab in the current Rex session
+cp paralrex.example.toml paralrex.toml   # set cwd to your project, pick the agents
+bin/paralrex.mjs models                  # model ids each harness offers
+bin/paralrex.mjs                         # opens a Rex session named after the config (--here: a tab in this one)
 ```
 
-In a pane: Enter sends to every model, Ctrl-J or Alt-Enter adds a line, Esc stops the replies, PgUp/PgDn scroll,
-`/new` starts a new conversation, `/help` lists keys. Each pane reports its model's state to Rex (OSC 7501), so the
-tab shows a spinner while models answer.
+In the input box:
 
-## How history works
+| Type | Does |
+|---|---|
+| `fix the tests` or `/all fix the tests` | send to every agent |
+| `/codex fix the tests` | send to Codex only (`/claude`, `/agy`, `/pi`, or the `command` set in the config) |
+| `/codex /agy fix the tests` | send to both |
+| `/stop [/agent…]` | stop running turns and drop queued messages (all agents by default) |
+| `/new [/agent…]` | start new sessions (clears their panes) |
+| `/model /codex gpt-6.2-sol` | switch an agent's model |
+| `/help`, `/quit` | |
 
-Like Chorus. The conversation is a tree: each user message gets one reply per model, and each pane follows one path
-(its own model's replies). Sending from a pane continues that pane's path; the other panes switch to it, with earlier
-replies from another model marked "the reply this tab continued from".
-
-Every turn is stateless. Each model gets a fresh in-memory pi session seeded with that path: user messages, and each
-chosen reply as an ordinary assistant turn (with its tool calls and results), whichever model wrote it. No model is
-told that another model wrote part of its history.
-
-Plain chat by default. Set `tools = ["read", "bash", "edit", "write"]` and `cwd` to let the models use pi's tools.
+Tab completes commands, ↑/↓ recall earlier messages, Ctrl-J adds a line, Ctrl-C stops every agent.
+A message sent to a busy agent waits its turn. Agents' permission requests are approved automatically.
+Each output pane reports its agent's state to Rex (OSC 7501), so Rex shows a spinner while it works.
 
 ## Pieces
 
-- `src/hub.ts`: background process per config. Owns the conversation (saved in `~/.paralrex/conversations`) and runs
-  the turns. Panes start it on demand; it exits 30 s after the last pane closes.
-- `src/pane.ts`: the terminal UI in each Rex pane, talking to the hub over `~/.paralrex/run/NAME.sock`.
-- `src/models.ts`: model lookup and one turn through pi's SDK.
+- `src/hub.ts`: background process per config. Runs one harness per agent over ACP with one ongoing session each
+  (resumed on restart when the harness supports it), and saves the transcripts in `~/.paralrex/state`. Panes start it
+  on demand; it exits 30 s after the last pane closes.
+- `src/output.ts`, `src/input.ts`: the output panes and the input box, talking to the hub over `~/.paralrex/run/NAME.sock`.
+- `src/acp.ts`, `src/harnesses.ts`: the ACP client and how each harness's adapter is started.
 - `src/launch.ts`: creates the Rex session and splits.
 
 Logs: `~/.paralrex/logs/NAME.log`.
