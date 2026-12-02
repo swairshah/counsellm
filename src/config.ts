@@ -1,18 +1,16 @@
-// paralrex's configuration: one TOML file naming up to three models, each run through a locally installed harness.
+// paralrex's configuration: one TOML file naming up to three models, each one any model pi can use.
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parse } from "smol-toml";
-import { HARNESS_IDS, isHarnessId, type HarnessId } from "./harnesses.ts";
 
 export const MAX_MODELS = 3;
 
 export type ModelConfig = {
 	/** Position in the config, which is also the tab's position. */
 	index: number;
-	harness: HarnessId;
-	/** The harness's own model id, such as `opus` or `gpt-6.2-sol`. */
+	/** A pi model as `provider/model-id`, such as `anthropic/claude-opus-4-5`. */
 	model: string;
 	/** The tab title. */
 	label: string;
@@ -25,11 +23,16 @@ export type Config = {
 	path: string;
 	/** Names the Rex session and the saved conversation. */
 	name: string;
-	/** The directory the harnesses run in. */
+	/** The working directory for the models' tools (when `tools` are enabled). */
 	cwd: string;
 	thinking: string;
+	/** pi tools the models may use in `cwd`, such as read, bash, edit, write. Empty for plain chat. */
+	tools: string[];
+	systemPrompt: string;
 	models: ModelConfig[];
 };
+
+export const DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant. Answer clearly and concisely; use Markdown when it helps.";
 
 export const DEFAULT_CONFIG_PATHS = [join(process.cwd(), "paralrex.toml"), join(homedir(), ".config", "paralrex", "config.toml")];
 
@@ -66,6 +69,9 @@ export function loadConfig(explicitPath?: string): Config {
 	const cwd = cwdSetting ? resolve(dirname(path), expandHome(cwdSetting)) : dirname(path);
 	if (!existsSync(cwd)) throw new Error(`${path}: cwd ${cwd} does not exist`);
 	const thinking = optionalString(data, "thinking", path) ?? "medium";
+	const tools = data.tools ?? [];
+	if (!Array.isArray(tools) || tools.some((tool) => typeof tool !== "string")) throw new Error(`${path}: "tools" must be a list of pi tool names, such as ["read", "bash"]`);
+	const systemPrompt = optionalString(data, "system_prompt", path) ?? DEFAULT_SYSTEM_PROMPT;
 
 	const rawModels = data.model ?? data.models;
 	if (!Array.isArray(rawModels) || rawModels.length === 0) throw new Error(`${path}: add at least one [[model]] table`);
@@ -75,19 +81,16 @@ export function loadConfig(explicitPath?: string): Config {
 		const where = `${path}: model ${index + 1}`;
 		if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${where} must be a table`);
 		const table = raw as Record<string, unknown>;
-		const harness = optionalString(table, "harness", where);
-		if (!harness || !isHarnessId(harness)) throw new Error(`${where}: "harness" must be one of ${HARNESS_IDS.join(", ")}`);
 		const model = optionalString(table, "model", where);
-		if (!model) throw new Error(`${where}: "model" is required (run \`paralrex models\` to list them)`);
+		if (!model || !model.includes("/")) throw new Error(`${where}: "model" must be provider/model-id, such as anthropic/claude-opus-4-5 (run \`paralrex models\`)`);
 		return {
 			index,
-			harness,
 			model,
-			label: optionalString(table, "label", where) ?? `${model} · ${harness}`,
+			label: optionalString(table, "label", where) ?? model.slice(model.indexOf("/") + 1),
 			thinking: optionalString(table, "thinking", where),
 		};
 	});
-	return { path, name, cwd: isAbsolute(cwd) ? cwd : resolve(cwd), thinking, models };
+	return { path, name, cwd: isAbsolute(cwd) ? cwd : resolve(cwd), thinking, tools: tools as string[], systemPrompt, models };
 }
 
 /** Where paralrex keeps its socket, logs and saved conversations. */

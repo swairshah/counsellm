@@ -3,7 +3,7 @@
 import { createConnection, type Socket } from "node:net";
 import type { MessageNode } from "./conversation.ts";
 
-export type ModelInfo = { index: number; label: string; harness: string; model: string };
+export type ModelInfo = { index: number; label: string; model: string };
 
 export type ModelStatus = { state: "starting" | "ready" | "error"; message?: string; busy?: boolean };
 

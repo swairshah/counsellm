@@ -1,30 +1,30 @@
 # paralrex config: up to three models. Each message goes to all of them.
 # Put this at ./paralrex.toml or ~/.config/paralrex/config.toml, or pass --config FILE.
-# Run `paralrex models` to see the model ids each installed harness offers.
+#
+# Models are called through pi, with pi's logins (~/.pi/agent/auth.json) and custom models (~/.pi/agent/models.json).
+# Run `paralrex models [filter]` to list the ones you can use.
 
 # Names the Rex session and the saved conversation.
 name = "paralrex"
 
-# The folder the harnesses work in (they can read, edit and run commands there; permissions are auto-approved).
-# Relative paths are resolved from this file's folder. Defaults to this file's folder.
-cwd = "~/work/projects/paralrex/scratch"
-
-# Thinking level for every model: off, minimal, low, medium, high, xhigh or max.
-# Each harness uses the closest level it offers.
+# Thinking level for every model: off, minimal, low, medium, high or xhigh (pi clamps it to what each model supports).
 thinking = "medium"
 
-[[model]]
-harness = "claude-code"   # claude-code, codex, pi or antigravity
-model = "opus"
-label = "Opus"            # the tab title (optional)
+# Plain chat by default. To let the models use pi's tools in a folder (no confirmation is asked), list them:
+# tools = ["read", "bash", "edit", "write"]
+# cwd = "~/work/some-project"    # relative paths resolve from this file's folder
+
+# system_prompt = "You are a helpful assistant."
 
 [[model]]
-harness = "codex"
-model = "gpt-6.2-sol"
+model = "anthropic/claude-opus-5-5"   # provider/model-id, as pi names it
+label = "Opus"                          # the pane title (optional)
+
+[[model]]
+model = "openai-codex/gpt-6.2-sol"
 label = "GPT Sol"
 
 [[model]]
-harness = "antigravity"
-model = "gemini-4-neon"
-label = "Gemini Neon"
-# thinking = "high"       # per-model override
+model = "google/gemini-3.8-flash"
+label = "Gemini Flash"
+# thinking = "high"                     # per-model override

@@ -3,15 +3,15 @@
 Chorus-style multi-model chat in [Rex](https://www.superlogical.com/rex). Up to three models sit side by side in one
 Rex tab. Every message goes to all of them, and the pane you type in decides the history they all get.
 
-Models run through coding-agent harnesses that are already installed and signed in on this machine (Claude Code,
-Codex, Pi, Antigravity), over the Agent Client Protocol. No API keys.
+Models are called through [pi](https://github.com/earendil-works/pi)'s SDK, so any model pi can use works, with pi's
+logins (`~/.pi/agent/auth.json`) and custom models (`~/.pi/agent/models.json`). No extra API keys.
 
 ## Use
 
 ```sh
 npm install
 cp paralrex.example.toml ~/.config/paralrex/config.toml   # or ./paralrex.toml
-bin/paralrex.mjs models            # model ids each harness offers
+bin/paralrex.mjs models [filter]   # models pi can use, as provider/model-id
 bin/paralrex.mjs                   # opens a Rex session named after the config
 bin/paralrex.mjs --here            # or a new tab in the current Rex session
 ```
@@ -22,19 +22,22 @@ tab shows a spinner while models answer.
 
 ## How history works
 
-The conversation is a tree, as in Chorus. Each user message gets one reply per model, and each pane follows one path:
-its own model's replies. Sending from a pane continues that pane's path, so every model sees that pane's history, and
-the other panes switch to it (earlier replies from another model are marked "the reply this tab continued from").
+Like Chorus. The conversation is a tree: each user message gets one reply per model, and each pane follows one path
+(its own model's replies). Sending from a pane continues that pane's path; the other panes switch to it, with earlier
+replies from another model marked "the reply this tab continued from".
 
-A model that already has that exact history open in a session only gets the new message. Otherwise it starts a fresh
-session with the conversation so far in the first prompt.
+Every turn is stateless. Each model gets a fresh in-memory pi session seeded with that path: user messages, and each
+chosen reply as an ordinary assistant turn (with its tool calls and results), whichever model wrote it. No model is
+told that another model wrote part of its history.
+
+Plain chat by default. Set `tools = ["read", "bash", "edit", "write"]` and `cwd` to let the models use pi's tools.
 
 ## Pieces
 
-- `src/hub.ts`: background process per config. Owns the conversation (saved in `~/.paralrex/conversations`) and one
-  harness process per model. Panes start it on demand; it exits 30 s after the last pane closes.
+- `src/hub.ts`: background process per config. Owns the conversation (saved in `~/.paralrex/conversations`) and runs
+  the turns. Panes start it on demand; it exits 30 s after the last pane closes.
 - `src/pane.ts`: the terminal UI in each Rex pane, talking to the hub over `~/.paralrex/run/NAME.sock`.
-- `src/acp.ts`, `src/harnesses.ts`: the ACP client and harness launch scripts (shared design with Chorus).
+- `src/models.ts`: model lookup and one turn through pi's SDK.
 - `src/launch.ts`: creates the Rex session and splits.
 
 Logs: `~/.paralrex/logs/NAME.log`.

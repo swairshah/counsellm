@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { PiMessage } from "./models.ts";
 
 export type Segment = { kind: "text" | "thought" | "tool"; text: string };
 
@@ -18,6 +19,10 @@ export type MessageNode = {
 	/** For a reply: which model (its index in the config) wrote it, and that model's label. */
 	model?: number;
 	modelLabel?: string;
+	/** For a reply: what the model produced (assistant messages, tool calls and results), sent as history later. */
+	messages?: PiMessage[];
+	/** For a reply: the model that wrote it, as pi names it. */
+	by?: { api: string; provider: string; model: string };
 	/** For a user message: the tab it was sent from. */
 	sentFrom?: number;
 	at: number;

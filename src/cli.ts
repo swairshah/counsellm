@@ -1,16 +1,15 @@
 // paralrex: Chorus-style multi-model chat in Rex.
 //
 //   paralrex [--config FILE] [--here]   open one Rex tab per configured model
-//   paralrex models [HARNESS...]        list the models each installed harness offers
+//   paralrex models [FILTER]            list the models pi can use (provider/model-id)
 //   paralrex pane --index N             (run by Rex) the chat UI for one model's tab
 //   paralrex hub                        (started automatically) the background process that talks to the models
 
 import { parseArgs } from "node:util";
-import { AcpConnection } from "./acp.ts";
 import { loadConfig } from "./config.ts";
-import { HARNESS_IDS, HARNESSES, isHarnessId } from "./harnesses.ts";
 import { runHub } from "./hub.ts";
 import { ensureHub, launchInRex } from "./launch.ts";
+import { listModels } from "./models.ts";
 import { Pane } from "./pane.ts";
 
 const USAGE = `paralrex: send every message to up to three models at once, side by side in one Rex tab.
@@ -18,33 +17,15 @@ const USAGE = `paralrex: send every message to up to three models at once, side 
 Usage:
   paralrex [--config FILE] [--here]   open the models (in a session named after the config, or a new tab --here)
            [--no-select]              don't switch the Rex app to the new session
-  paralrex models [HARNESS...]        list models offered by ${HARNESS_IDS.join(", ")}
+  paralrex models [FILTER]            list the models pi can use, as provider/model-id
   paralrex help
 
 The config is ./paralrex.toml or ~/.config/paralrex/config.toml. See paralrex.example.toml.`;
 
-async function listModels(harnesses: string[]): Promise<void> {
-	const ids = harnesses.length ? harnesses : [...HARNESS_IDS];
-	for (const id of ids) {
-		if (!isHarnessId(id)) {
-			console.log(`${id}: unknown harness (known: ${HARNESS_IDS.join(", ")})\n`);
-			continue;
-		}
-		const harness = HARNESSES[id];
-		process.stdout.write(`${harness.label} (harness = "${id}")\n`);
-		let connection: AcpConnection | undefined;
-		try {
-			connection = await AcpConnection.start(harness, process.cwd(), () => {});
-			const session = await connection.newSession();
-			for (const model of session.models) console.log(`  model = "${model.id}"${model.name !== model.id ? `   # ${model.name}` : ""}`);
-			if (session.thinking.length) console.log(`  thinking levels: ${session.thinking.map((level) => level.id).join(", ")}`);
-		} catch (error) {
-			console.log(`  unavailable: ${(error as Error).message}`);
-		} finally {
-			connection?.close();
-		}
-		console.log();
-	}
+async function printModels(filter?: string): Promise<void> {
+	const models = await listModels(filter);
+	if (models.length === 0) console.log(filter ? `No models matching "${filter}". Log in with \`pi\` (/login) or set an API key.` : "pi has no models with credentials. Log in with `pi` (/login) or set an API key.");
+	for (const model of models) console.log(model);
 }
 
 async function main(): Promise<void> {
@@ -65,7 +46,7 @@ async function main(): Promise<void> {
 			console.log(USAGE);
 			return;
 		case "models":
-			await listModels(positionals.slice(1));
+			await printModels(positionals[1]);
 			process.exit(0);
 		case "hub":
 			await runHub(loadConfig(values.config));

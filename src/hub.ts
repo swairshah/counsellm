@@ -1,14 +1,13 @@
-// The hub: one background process per config. It owns the conversation and one harness process per model, and the
-// panes (one per Rex tab) connect to it over a Unix socket. A message sent from a pane goes to every model with that
-// pane's history.
+// The hub: one background process per config. It owns the conversation and calls the models through pi, and the
+// panes (one per model, side by side in a Rex tab) connect to it over a Unix socket. A message sent from a pane goes
+// to every model with that pane's history.
 
 import { appendFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
-import { AcpConnection, type ContentBlock, type Session } from "./acp.ts";
 import { type Config, conversationPath, logPath, type ModelConfig, socketPath } from "./config.ts";
 import { appendSegment, Conversation, type MessageNode, nodeText } from "./conversation.ts";
-import { closestThinkingLevel, HARNESSES } from "./harnesses.ts";
+import { assistantTextMessage, type PiMessage, resolveModel, runTurn, type Turn } from "./models.ts";
 import { connect, type HubMessage, type ModelStatus, onLines, type PaneMessage, write } from "./protocol.ts";
 
 /** The hub exits this long after the last pane disconnects. */
@@ -20,110 +19,89 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-/** One configured model: its harness process and the ACP sessions it has open. */
+/**
+ * The history a model is sent, as Chorus does it: the user messages and the chosen replies on the path, with every
+ * reply an ordinary assistant turn (including its tool calls and results), whichever model wrote it.
+ */
+function historyMessages(path: MessageNode[]): PiMessage[] {
+	const out: PiMessage[] = [];
+	for (const node of path) {
+		if (node.role === "user") out.push({ role: "user", content: [{ type: "text", text: nodeText(node) }], timestamp: node.at });
+		else if (node.status === "done" && node.messages?.length) out.push(...node.messages);
+		else out.push(assistantTextMessage(nodeText(node) || "(no reply)", node.at, node.by));
+	}
+	return out;
+}
+
+/** One configured model. */
 class ModelRunner {
 	readonly config: ModelConfig;
-	readonly #cwd: string;
-	readonly #thinking: string;
-	readonly #log: (line: string) => void;
-	#connection: Promise<AcpConnection> | undefined;
-	/** Open sessions, keyed by the id of the last node each one has seen ("root" for an empty conversation). */
-	readonly #sessions = new Map<string, Session>();
-	#active: { connection: AcpConnection; session: Session } | undefined;
+	readonly #hub: Config;
+	#turn: Turn | undefined;
 	status: ModelStatus = { state: "starting" };
 
-	constructor(config: ModelConfig, cwd: string, thinking: string, log: (line: string) => void) {
+	constructor(config: ModelConfig, hub: Config) {
 		this.config = config;
-		this.#cwd = cwd;
-		this.#thinking = config.thinking ?? thinking;
-		this.#log = log;
+		this.#hub = hub;
 	}
 
-	async #getConnection(): Promise<AcpConnection> {
-		const existing = this.#connection && (await this.#connection.catch(() => undefined));
-		if (existing?.alive) return existing;
-		this.#sessions.clear();
-		const started = AcpConnection.start(HARNESSES[this.config.harness], this.#cwd, this.#log);
-		this.#connection = started;
-		return started;
-	}
-
-	/** A new session with the configured model and thinking level. */
-	async #newSession(connection: AcpConnection): Promise<Session> {
-		const session = await connection.newSession();
-		await connection.setModel(session, this.config.model);
-		const level = closestThinkingLevel(session.thinking, this.#thinking);
-		if (level !== undefined) await connection.setThinking(session, level);
-		return session;
-	}
-
-	/** Start the harness and open a session ahead of the first message, so configuration errors show up right away. */
-	async warm(): Promise<void> {
+	/** Check the model exists and pi can sign in to it, so configuration errors show up before the first message. */
+	async check(): Promise<void> {
 		try {
-			const connection = await this.#getConnection();
-			this.#sessions.set("root", await this.#newSession(connection));
+			await resolveModel(this.config.model);
 			this.status = { state: "ready" };
 		} catch (error) {
 			this.status = { state: "error", message: errorMessage(error) };
 		}
 	}
 
-	/** Answer `user` (whose ancestors are `history`), writing the reply into `reply`. */
-	async run(history: MessageNode[], user: MessageNode, reply: MessageNode, changed: () => void): Promise<void> {
-		const connection = await this.#getConnection();
-		const key = user.parent ?? "root";
-		let session = this.#sessions.get(key);
-		this.#sessions.delete(key);
-		const reused = session !== undefined;
-		session ??= await this.#newSession(connection);
-		this.status = { state: "ready", busy: true };
-
-		const text = reused ? nodeText(user) : transcriptPrompt(history, nodeText(user));
-		const prompt: ContentBlock[] = [{ type: "text", text }];
+	/** Answer `text` after `history`, writing the reply into `reply`. */
+	async run(history: PiMessage[], text: string, reply: MessageNode, changed: () => void): Promise<void> {
+		const model = await resolveModel(this.config.model);
+		reply.by = { api: model.api, provider: model.provider, model: model.id };
 		const tools = new Map<string, number>();
-		this.#active = { connection, session };
-		let stopReason: string;
-		try {
-			stopReason = await connection.prompt(session, prompt, (update) => {
-				if (update.kind === "text" || update.kind === "thought") appendSegment(reply, update.kind, update.text);
-				else if (update.kind === "tool") {
-					const at = tools.get(update.toolCallId);
-					const failed = update.status === "failed" ? " (failed)" : "";
-					if (at === undefined) {
-						appendSegment(reply, "tool", `${update.title ?? "tool call"}${failed}`);
-						tools.set(update.toolCallId, reply.segments.length - 1);
-					} else if (update.title || failed) {
-						const segment = reply.segments[at];
-						if (segment) segment.text = `${(update.title ?? segment.text.replace(/ \(failed\)$/, "")).split("\n")[0]}${failed}`;
-						reply.rev++;
-					} else return;
-				} else return;
+		const turn = runTurn({
+			model,
+			thinking: this.config.thinking ?? this.#hub.thinking,
+			tools: this.#hub.tools,
+			cwd: this.#hub.cwd,
+			systemPrompt: this.#hub.systemPrompt,
+			history,
+			text,
+			onEvent: (event) => {
+				if (event.kind === "text" || event.kind === "thought") appendSegment(reply, event.kind, event.text);
+				else if (event.kind === "tool-start") {
+					appendSegment(reply, "tool", event.title);
+					tools.set(event.toolCallId, reply.segments.length - 1);
+				} else if (event.kind === "tool-end") {
+					const segment = reply.segments[tools.get(event.toolCallId) ?? -1];
+					if (!segment || !event.failed) return;
+					segment.text += " (failed)";
+					reply.rev++;
+				}
 				changed();
-			});
+			},
+		});
+		this.#turn = turn;
+		try {
+			const result = await turn.result;
+			reply.messages = result.messages;
+			reply.status = result.status;
+			if (result.error) reply.error = result.error;
 		} finally {
-			this.#active = undefined;
+			this.#turn = undefined;
 		}
-		reply.status = stopReason === "cancelled" ? "cancelled" : "done";
-		// The session has now seen this reply; the next message in this branch only needs to send the new text.
-		if (reply.status === "done") this.#sessions.set(reply.id, session);
 	}
 
 	cancel(): void {
-		if (this.#active) this.#active.connection.cancel(this.#active.session.id);
-	}
-
-	close(): void {
-		void this.#connection?.then((connection) => connection.close()).catch(() => {});
+		this.#turn?.abort();
 	}
 }
 
-/** The first prompt of a fresh session: the conversation so far, then the new message. */
-function transcriptPrompt(history: MessageNode[], latest: string): string {
-	if (history.length === 0) return latest;
-	const turns = history
-		.map((node) => (node.role === "user" ? `<user>\n${nodeText(node)}\n</user>` : `<assistant>\n${nodeText(node)}\n</assistant>`))
-		.join("\n\n");
-	return `This conversation started elsewhere (possibly with another assistant). Here it is so far:\n\n${turns}\n\nNow respond to my latest message:\n\n${latest}`;
+/** What panes need of a node: everything but the model transcript. */
+function paneView(node: MessageNode): MessageNode {
+	const { messages: _messages, ...view } = node;
+	return view;
 }
 
 export class Hub {
@@ -140,7 +118,7 @@ export class Hub {
 	constructor(config: Config) {
 		this.config = config;
 		this.#conversation = Conversation.load(conversationPath(config), config.models.length);
-		this.#runners = config.models.map((model) => new ModelRunner(model, config.cwd, config.thinking, (line) => this.log(line)));
+		this.#runners = config.models.map((model) => new ModelRunner(model, config));
 	}
 
 	log(line: string): void {
@@ -168,9 +146,9 @@ export class Hub {
 			server.listen(path, () => resolve());
 		});
 		this.#server = server;
-		this.log(`hub listening on ${path} for ${this.config.models.map((m) => `${m.harness}:${m.model}`).join(", ")}`);
+		this.log(`hub listening on ${path} for ${this.config.models.map((m) => m.model).join(", ")}`);
 		this.#armIdleExit();
-		for (const runner of this.#runners) void runner.warm().then(() => this.#broadcastStatuses());
+		for (const runner of this.#runners) void runner.check().then(() => this.#broadcastStatuses());
 		return true;
 	}
 
@@ -196,8 +174,8 @@ export class Hub {
 				type: "init",
 				name: this.config.name,
 				cwd: this.config.cwd,
-				models: this.config.models.map(({ index, label, harness, model }) => ({ index, label, harness, model })),
-				thread: this.#conversation.thread(index),
+				models: this.config.models.map(({ index, label, model }) => ({ index, label, model })),
+				thread: this.#conversation.thread(index).map(paneView),
 				statuses: this.#statuses(),
 			});
 			return;
@@ -237,14 +215,14 @@ export class Hub {
 		}
 		const conversation = this.#conversation;
 		const parent = conversation.heads[from] ?? null;
-		const history = conversation.path(parent);
+		const history = historyMessages(conversation.path(parent));
 		const user = conversation.add({ parent, role: "user", segments: [{ kind: "text", text }], status: "done", sentFrom: from });
 		const replies = this.#runners.map((runner) => {
 			const reply = conversation.add({ parent: user.id, role: "assistant", segments: [], status: "streaming", model: runner.config.index, modelLabel: runner.config.label });
 			conversation.heads[runner.config.index] = reply.id;
 			return reply;
 		});
-		this.log(`message from tab ${from + 1} (${history.length} earlier messages) to ${replies.length} models`);
+		this.log(`message from pane ${from + 1} (${history.length} earlier messages) to ${replies.length} models`);
 		this.#broadcastThreads();
 		queueMicrotask(() => this.#broadcastStatuses());
 		this.#scheduleSave();
@@ -254,7 +232,7 @@ export class Hub {
 			const changed = () => this.#queueNode(reply);
 			runner.status = { ...runner.status, busy: true };
 			runner
-				.run(history, user, reply, changed)
+				.run(history, text, reply, changed)
 				.catch((error: unknown) => {
 					reply.status = "error";
 					reply.error = errorMessage(error);
@@ -283,7 +261,7 @@ export class Hub {
 	#flushNodes(): void {
 		clearTimeout(this.#flushTimer);
 		this.#flushTimer = undefined;
-		for (const node of this.#pendingNodes.values()) this.#broadcast({ type: "node", node });
+		for (const node of this.#pendingNodes.values()) this.#broadcast({ type: "node", node: paneView(node) });
 		this.#pendingNodes.clear();
 	}
 
@@ -292,7 +270,7 @@ export class Hub {
 	}
 
 	#broadcastThreads(): void {
-		for (const [socket, index] of this.#panes) write(socket, { type: "thread", thread: this.#conversation.thread(index) });
+		for (const [socket, index] of this.#panes) write(socket, { type: "thread", thread: this.#conversation.thread(index).map(paneView) });
 	}
 
 	#broadcastStatuses(): void {
@@ -325,7 +303,7 @@ export class Hub {
 		this.log("hub exiting");
 		clearTimeout(this.#saveTimer);
 		this.#save();
-		for (const runner of this.#runners) runner.close();
+		for (const runner of this.#runners) runner.cancel();
 		this.#server?.close();
 		try {
 			unlinkSync(socketPath(this.config));
