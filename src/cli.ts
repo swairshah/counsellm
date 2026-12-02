@@ -12,15 +12,16 @@ import { loadConfig } from "./config.ts";
 import { HARNESS_IDS, HARNESSES, isHarnessId } from "./harnesses.ts";
 import { runHub } from "./hub.ts";
 import { InputBox } from "./input.ts";
-import { ensureHub, launchInRex } from "./launch.ts";
+import { detectTerminal, ensureHub, launch } from "./launch.ts";
 import { OutputPane } from "./output.ts";
 
 const USAGE = `paralrex: drive several coding agents on one project from one input box, side by side in Rex.
 
 Usage:
-  paralrex [--config FILE] [--cwd DIR] [--here] [--no-select]
+  paralrex [--config FILE] [--cwd DIR] [--terminal rex|ghostty] [--here] [--no-select]
       Open the agents' panes and the input box. The agents work in DIR, by default the folder you run
-      paralrex in. Opens a Rex session named after that folder (or a new tab here with --here).
+      paralrex in. In Rex: a session named after that folder (or a new tab here with --here). In Ghostty
+      (macOS): a new tab with splits. Picks the terminal you run it in; --terminal overrides.
   paralrex models [${HARNESS_IDS.join("|")}...]
       List the models each harness offers.
 
@@ -61,6 +62,7 @@ async function main(): Promise<void> {
 			agent: { type: "string" },
 			above: { type: "string" },
 			here: { type: "boolean" },
+			terminal: { type: "string" },
 			"no-select": { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 		},
@@ -90,10 +92,11 @@ async function main(): Promise<void> {
 		case "open": {
 			const config = loadConfig(values.config, values.cwd);
 			(await ensureHub(config)).destroy();
-			const { created } = await launchInRex(config, { here: values.here === true, select: values["no-select"] !== true });
+			const terminal = detectTerminal(values.terminal);
+			const { created } = await launch(config, { terminal, here: values.here === true, select: values["no-select"] !== true });
 			console.log(
 				created
-					? `Opened ${config.agents.map((agent) => agent.label).join(" | ")} with an input box, working in ${config.cwd}.`
+					? `Opened ${config.agents.map((agent) => agent.label).join(" | ")} with an input box in ${terminal === "ghostty" ? "Ghostty" : "Rex"}, working in ${config.cwd}.`
 					: `Rex session "${config.name}" is already open; switched to it. Close it with: rex kill ${config.name}`,
 			);
 			return;

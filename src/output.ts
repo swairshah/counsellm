@@ -6,7 +6,7 @@ import type { Config } from "./config.ts";
 import { ensureHub } from "./launch.ts";
 import { type AgentInfo, type AgentStatus, type HubMessage, onLines, write } from "./protocol.ts";
 import type { Entry } from "./transcript.ts";
-import { AGENT_COLORS, CSI, enterScreen, fit, type Key, KeyReader, programStatus, renderMarkdown, style, wrapLine } from "./tui.ts";
+import { AGENT_COLORS, enterScreen, fit, frame, type Key, KeyReader, programStatus, renderMarkdown, style, wrapLine } from "./tui.ts";
 
 export class OutputPane {
 	readonly #config: Config;
@@ -68,6 +68,8 @@ export class OutputPane {
 			case "init":
 				this.#agents = message.agents;
 				this.#status = message.statuses[this.#index];
+				// the terminal title, which Ghostty shows on the split
+				process.stdout.write(`\x1b]2;${(message.agents[this.#index]?.label ?? "agent").replace(/[\x00-\x1f]/g, " ")}\x07`);
 				break;
 			case "statuses":
 				this.#status = message.statuses[this.#index];
@@ -86,6 +88,9 @@ export class OutputPane {
 			}
 			case "notice":
 				return;
+			case "exit":
+				// /exit: close this pane too (in Ghostty the split closes with it)
+				process.exit(0);
 		}
 		this.#reportStatus();
 		this.#scheduleRender();
@@ -183,7 +188,7 @@ export class OutputPane {
 		const color = AGENT_COLORS[this.#index] ?? "";
 
 		const lines: string[] = [];
-		if (this.#entries.length === 0) lines.push("", `${style.gray}Nothing yet. Send with /${info?.command ?? this.#config.agents[this.#index]?.command} or /all in the input box.${style.reset}`);
+		if (this.#entries.length === 0) lines.push("", ...wrapLine(`${style.gray}Nothing yet. Send with /${info?.command ?? this.#config.agents[this.#index]?.command} or /all in the input box.${style.reset}`, width - 2));
 		for (const entry of this.#entries) lines.push("", ...this.#entryLines(entry, width - 2));
 
 		const area = Math.max(1, height - 2);
@@ -201,16 +206,17 @@ export class OutputPane {
 					: status?.state === "starting"
 						? "starting…"
 						: "ready";
-		const model = status?.model ? ` ${style.gray}${status.model}${style.reset}` : "";
-		const header = `${style.inverse}${style.bold}${color} ${label} ${style.reset} ${style.gray}/${info?.command ?? ""}${style.reset}${model} ${style.gray}${state}${style.reset}`;
+		// The label usually names the model already; show the current one only when it differs (after /model).
+		const model = status?.model && !label.includes(status.model) ? ` ${style.gray}${status.model}${style.reset}` : "";
+		const header = `${style.inverse}${style.bold}${color} ${label} ${style.reset} ${style.gray}${state}${style.reset}${model} ${style.gray}/${info?.command ?? ""}${style.reset}`;
 		const footerText = this.#notice ?? (status?.state === "error" ? status.message : undefined);
 		const footer = footerText
 			? `${status?.state === "error" && !this.#notice ? style.red : style.gray}${footerText}${style.reset}`
 			: `${style.gray}${this.#scroll > 0 ? `↑${this.#scroll} · ` : ""}PgUp/PgDn ↑/↓ scroll · End follow${style.reset}`;
 
-		let frame = `${CSI}?2026h${CSI}?25l${CSI}H${fit(header, width)}${CSI}K\r\n`;
-		for (let row = 0; row < area; row++) frame += ` ${visible[row] ?? ""}${style.reset}${CSI}K\r\n`;
-		frame += `${fit(footer, width)}${CSI}K${CSI}J${CSI}?2026l`;
-		process.stdout.write(frame);
+		const rows = [fit(header, width)];
+		for (let row = 0; row < area; row++) rows.push(` ${visible[row] ?? ""}`);
+		rows.push(fit(footer, width));
+		process.stdout.write(frame(rows));
 	}
 }

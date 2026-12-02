@@ -23,7 +23,9 @@ export type HubMessage =
 	/** One entry changed or was added. */
 	| { type: "entry"; agent: number; entry: Entry }
 	| { type: "statuses"; statuses: AgentStatus[] }
-	| { type: "notice"; level: "info" | "error"; text: string };
+	| { type: "notice"; level: "info" | "error"; text: string }
+	/** The hub is shutting down for /exit: panes should close too. */
+	| { type: "exit" };
 
 export type ClientMessage =
 	| { type: "hello"; role: "output"; agent: number }

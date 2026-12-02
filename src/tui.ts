@@ -200,3 +200,17 @@ export function enterScreen(): void {
 	process.stdin.setEncoding("utf8");
 	process.on("exit", () => process.stdout.write(`${programStatus("idle")}${CSI}?2004l${CSI}?1049l`));
 }
+
+/**
+ * One screen update: each row drawn at its own position with autowrap off, so a row that turns out too wide (the
+ * pane was resized between measuring and drawing) is cut off instead of wrapping and scrolling the screen.
+ */
+export function frame(rows: string[], cursor?: { row: number; col: number }): string {
+	let out = `${CSI}?2026h${CSI}?25l${CSI}?7l`;
+	rows.forEach((row, i) => (out += `${CSI}${i + 1};1H${row}${style.reset}${CSI}K`));
+	// clear anything left below (only when there is a row below; a cursor move past the bottom stops at the last row)
+	if (rows.length < (process.stdout.rows || 0)) out += `${CSI}${rows.length + 1};1H${CSI}J`;
+	out += `${CSI}?7h`;
+	if (cursor) out += `${CSI}${cursor.row};${cursor.col}H${CSI}?25h`;
+	return `${out}${CSI}?2026l`;
+}

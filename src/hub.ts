@@ -68,9 +68,11 @@ class AgentRunner {
 	#getSession(): Promise<Session> {
 		this.#session ??= (async () => {
 			const connection = await this.#getConnection();
-			let session = this.transcript.sessionId ? await connection.resumeSession(this.transcript.sessionId) : undefined;
+			// Harnesses only keep sessions that had a turn, so there's nothing to reopen before the first message.
+			const hadTurns = this.transcript.entries.some((entry) => entry.role === "assistant" && entry.status === "done");
+			let session = this.transcript.sessionId && hadTurns ? await connection.resumeSession(this.transcript.sessionId) : undefined;
 			if (!session) {
-				if (this.transcript.sessionId) this.#notice("Started a new session; the harness couldn't reopen the previous one, so it doesn't remember the turns above.");
+				if (this.transcript.sessionId && hadTurns) this.#notice("Started a new session; the harness couldn't reopen the previous one, so it doesn't remember the turns above.");
 				session = await connection.newSession();
 			}
 			await this.#configure(connection, session);
@@ -330,6 +332,7 @@ export class Hub {
 			case "shutdown":
 				this.log("shutdown requested from the input box");
 				for (const runner of this.#runners) runner.stop();
+				this.#broadcast({ type: "exit" });
 				this.shutdown();
 				return;
 			case "model": {

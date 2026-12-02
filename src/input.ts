@@ -5,9 +5,10 @@ import { execFile } from "node:child_process";
 import type { Socket } from "node:net";
 import { promisify } from "node:util";
 import type { Config } from "./config.ts";
+import { ghosttyCloseOwnTab, ghosttyResizeBelow } from "./ghostty.ts";
 import { ensureHub } from "./launch.ts";
 import { type AgentInfo, type AgentStatus, type ClientMessage, type HubMessage, onLines, write } from "./protocol.ts";
-import { AGENT_COLORS, CSI, enterScreen, fit, type Key, KeyReader, stringWidth, style } from "./tui.ts";
+import { AGENT_COLORS, enterScreen, fit, frame, type Key, KeyReader, stringWidth, style } from "./tui.ts";
 
 const BUILTIN_COMMANDS = [
 	{ name: "all", usage: "/all <message>", help: "send to every agent (same as no command)" },
@@ -61,6 +62,11 @@ export class InputBox {
 	/** The pane above this one in Rex, so the box can keep itself a few rows tall. */
 	readonly #above: string | undefined;
 	#sizedFor = -1;
+	#ghosttyResizes = 0;
+	#ghosttyLast: { rows: number; pixels: number } | undefined;
+	/** A guess at Ghostty's row height in pixels, corrected after the first resize. */
+	#pixelsPerRow = 20;
+	#exiting = false;
 
 	constructor(config: Config, above?: string) {
 		this.#config = config;
@@ -89,9 +95,19 @@ export class InputBox {
 	 */
 	async #keepHeight(): Promise<void> {
 		const rows = process.stdout.rows || 0;
-		const self = process.env.REX_BLOCK;
-		if (!self || !this.#above || rows === 0 || (rows >= BOX_ROWS && rows <= BOX_ROWS + 2) || rows === this.#sizedFor) return;
+		if (rows === 0 || (rows >= BOX_ROWS && rows <= BOX_ROWS + 1) || rows === this.#sizedFor) return;
 		this.#sizedFor = rows;
+		if (process.env.TERM_PROGRAM?.toLowerCase() === "ghostty" && !process.env.REX_BLOCK) {
+			// Learn the row height from the last resize, then move the border by the rows still off.
+			const last = this.#ghosttyLast;
+			if (last && last.rows !== rows) this.#pixelsPerRow = Math.min(80, Math.max(8, Math.abs(last.pixels / (last.rows - rows))));
+			if (++this.#ghosttyResizes > 5) return;
+			const pixels = (rows - BOX_ROWS) * this.#pixelsPerRow;
+			if (await ghosttyResizeBelow(pixels)) this.#ghosttyLast = { rows, pixels };
+			return;
+		}
+		const self = process.env.REX_BLOCK;
+		if (!self || !this.#above) return;
 		const run = promisify(execFile);
 		try {
 			// The split whose lower side is this box, and its current ratio.
@@ -107,11 +123,16 @@ export class InputBox {
 	}
 
 	async #exit(): Promise<void> {
+		this.#exiting = true;
 		this.#send({ type: "shutdown" });
 		const run = promisify(execFile);
 		const self = process.env.REX_BLOCK;
 		try {
-			if (self) {
+			if (!self && process.env.TERM_PROGRAM?.toLowerCase() === "ghostty") {
+				// give the hub a moment to tell the other panes, then close the whole tab
+				await new Promise((resolve) => setTimeout(resolve, 300));
+				await ghosttyCloseOwnTab();
+			} else if (self) {
 				// Close the tab holding the agents' panes and this box. With --here, the session's other tabs stay; when
 				// this is its only tab, end the session (closing the tab alone would leave it empty).
 				const { stdout } = await run("rex", ["session", "inspect", "--json"]);
@@ -146,12 +167,14 @@ export class InputBox {
 	}
 
 	#onHubMessage(message: HubMessage): void {
+		if (message.type === "init") process.stdout.write("\x1b]2;paralrex\x07");
 		if (message.type === "init") {
 			this.#agents = message.agents;
 			this.#statuses = message.statuses;
 			if (this.#notice?.text.startsWith("Lost the hub")) this.#notice = undefined;
 		} else if (message.type === "statuses") this.#statuses = message.statuses;
 		else if (message.type === "notice") this.#notice = { level: message.level, text: message.text };
+		else if (message.type === "exit" && !this.#exiting) process.exit(0);
 		this.#render();
 	}
 
@@ -467,8 +490,6 @@ export class InputBox {
 		while (showNotice && rows.length < height - 1) rows.push("");
 		if (showNotice) rows.push(fit(notice, width));
 
-		let frame = `${CSI}?2026h${CSI}?25l${CSI}H${rows.map((row) => `${row}${CSI}K`).join("\r\n")}${CSI}J`;
-		frame += `${CSI}${inputStart + 1 + input.cursorRow - top};${input.cursorCol + 1}H${CSI}?25h${CSI}?2026l`;
-		process.stdout.write(frame);
+		process.stdout.write(frame(rows, { row: inputStart + 1 + input.cursorRow - top, col: input.cursorCol + 1 }));
 	}
 }

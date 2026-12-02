@@ -7,6 +7,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { type Config, logPath, socketPath } from "./config.ts";
+import { launchInGhostty } from "./ghostty.ts";
 import { connect } from "./protocol.ts";
 
 const execFileAsync = promisify(execFile);
@@ -115,4 +116,23 @@ export async function launchInRex(config: Config, options: { here: boolean; sele
 /** Show the session in the Rex app. Needs Remote Control; quietly does nothing without it. */
 async function selectInApp(sessionId: string): Promise<void> {
 	await rex(["do", "session.select", `session_id=${sessionId}`]).catch(() => {});
+}
+
+export type TerminalKind = "rex" | "ghostty";
+
+/** Rex when running inside Rex, Ghostty when running inside Ghostty, otherwise Rex. */
+export function detectTerminal(requested?: string): TerminalKind {
+	if (requested === "rex" || requested === "ghostty") return requested;
+	if (requested) throw new Error(`--terminal must be rex or ghostty`);
+	if (process.env.REX_BLOCK) return "rex";
+	if (process.env.TERM_PROGRAM?.toLowerCase() === "ghostty") return "ghostty";
+	return "rex";
+}
+
+export async function launch(config: Config, options: { terminal: TerminalKind; here: boolean; select: boolean }): Promise<{ created: boolean }> {
+	if (options.terminal === "ghostty") {
+		await launchInGhostty(config, (...args) => selfCommand(config, ...args));
+		return { created: true };
+	}
+	return launchInRex(config, options);
 }
