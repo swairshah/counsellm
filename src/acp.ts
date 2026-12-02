@@ -1,5 +1,5 @@
-// One harness process and paralrex's ACP (Agent Client Protocol) connection to it.
-// paralrex is the ACP client: it starts the agent, opens sessions, sends prompts and receives each session's updates.
+// One harness process and counsellm's ACP (Agent Client Protocol) connection to it.
+// counsellm is the ACP client: it starts the agent, opens sessions, sends prompts and receives each session's updates.
 // It offers the agent no file or terminal access, so the harness uses its own tools in its working directory.
 // Every permission request is approved.
 
@@ -22,7 +22,7 @@ export type Session = {
 	thinkingVia?: Via;
 };
 
-/** A session update, reduced to what paralrex shows. */
+/** A session update, reduced to what counsellm shows. */
 export type Update =
 	| { kind: "text"; text: string }
 	| { kind: "thought"; text: string }
@@ -180,7 +180,7 @@ export class AcpConnection {
 			const init = obj(
 				await connection.#request("initialize", {
 					protocolVersion: 1,
-					clientInfo: { name: "paralrex", title: "paralrex", version: "0.1.0" },
+					clientInfo: { name: "counsellm", title: "counsellm", version: "0.1.0" },
 					clientCapabilities: {},
 				}),
 			);

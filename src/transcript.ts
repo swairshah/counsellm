@@ -39,7 +39,7 @@ export function loadTranscripts(path: string): Record<string, AgentTranscript> {
 		if (saved.version !== 2) return {};
 		for (const transcript of Object.values(saved.agents)) {
 			for (const entry of transcript.entries) {
-				// whatever was running or waiting when paralrex stopped won't finish
+				// whatever was running or waiting when counsellm stopped won't finish
 				if (entry.status === "streaming" || entry.status === "queued") entry.status = "cancelled";
 			}
 		}

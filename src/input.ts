@@ -150,7 +150,7 @@ export class InputBox {
 		try {
 			this.#socket = await ensureHub(this.#config, 0);
 		} catch (error) {
-			this.#notice = { level: "error", text: `Could not reach the paralrex hub: ${(error as Error).message}` };
+			this.#notice = { level: "error", text: `Could not reach the counsellm hub: ${(error as Error).message}` };
 			this.#render();
 			return;
 		}
@@ -167,7 +167,7 @@ export class InputBox {
 	}
 
 	#onHubMessage(message: HubMessage): void {
-		if (message.type === "init") process.stdout.write("\x1b]2;paralrex\x07");
+		if (message.type === "init") process.stdout.write("\x1b]2;counsellm\x07");
 		if (message.type === "init") {
 			this.#agents = message.agents;
 			this.#statuses = message.statuses;

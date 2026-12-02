@@ -14,10 +14,10 @@ const execFileAsync = promisify(execFile);
 
 export const CLI_PATH = fileURLToPath(new URL("./cli.ts", import.meta.url));
 
-/** The command that runs a paralrex subcommand with this same Node and config. */
+/** The command that runs a counsellm subcommand with this same Node and config. */
 export function selfCommand(config: Config, ...args: string[]): string[] {
 	// Rex starts panes with its own environment, so pass along a non-default state directory.
-	const env = process.env.PARALREX_HOME ? ["/usr/bin/env", `PARALREX_HOME=${process.env.PARALREX_HOME}`] : [];
+	const env = process.env.COUNSELLM_HOME ? ["/usr/bin/env", `COUNSELLM_HOME=${process.env.COUNSELLM_HOME}`] : [];
 	// Pass the resolved project folder along, since Rex and the hub start in other folders.
 	return [...env, process.execPath, "--disable-warning=ExperimentalWarning", CLI_PATH, ...args, "--config", config.path, "--cwd", config.cwd];
 }
@@ -71,7 +71,7 @@ type Launched = { sessionId: string; created: boolean };
 
 /**
  * Open the agents side by side in one Rex tab, with the input box across the bottom. By default the tab goes in its
- * own session, named after the config; with `here`, it's added to the session paralrex runs in.
+ * own session, named after the config; with `here`, it's added to the session counsellm runs in.
  */
 export async function launchInRex(config: Config, options: { here: boolean; select: boolean }): Promise<Launched> {
 	const command = (...args: string[]) => ["--", ...selfCommand(config, ...args)];

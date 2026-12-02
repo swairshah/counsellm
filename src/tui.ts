@@ -19,7 +19,7 @@ export const style = {
 };
 export function programStatus(state: "idle" | "working" | "done" | "error", message?: string): string {
 	const msg = message ? `:msg=${Buffer.from(message.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, 200)).toString("base64")}` : "";
-	return `${ESC}]7501;state=${state}:app=paralrex${msg}${ESC}\\`;
+	return `${ESC}]7501;state=${state}:app=counsellm${msg}${ESC}\\`;
 }
 
 /** Light Markdown for the terminal: headings and bold in bold, code in cyan. */

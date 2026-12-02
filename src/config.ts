@@ -1,4 +1,4 @@
-// paralrex's configuration: one TOML file naming the harnesses to drive (up to four) and the project they work on.
+// counsellm's configuration: one TOML file naming the harnesses to drive (up to four) and the project they work on.
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -32,12 +32,12 @@ export type Config = {
 	agents: AgentConfig[];
 };
 
-export const DEFAULT_CONFIG_PATHS = [join(process.cwd(), "paralrex.toml"), join(homedir(), ".config", "paralrex", "config.toml")];
+export const DEFAULT_CONFIG_PATHS = [join(process.cwd(), "counsellm.toml"), join(homedir(), ".config", "counsellm", "config.toml")];
 
 export function findConfigPath(explicit?: string): string {
 	if (explicit) return resolve(explicit);
 	const found = DEFAULT_CONFIG_PATHS.find((path) => existsSync(path));
-	if (!found) throw new Error(`no config found. Create one of:\n  ${DEFAULT_CONFIG_PATHS.join("\n  ")}\n(see paralrex.example.toml), or pass --config FILE`);
+	if (!found) throw new Error(`no config found. Create one of:\n  ${DEFAULT_CONFIG_PATHS.join("\n  ")}\n(see counsellm.example.toml), or pass --config FILE`);
 	return found;
 }
 
@@ -56,7 +56,7 @@ function optionalString(table: Record<string, unknown>, key: string, where: stri
 export const RESERVED_COMMANDS = ["all", "stop", "new", "help", "model", "quit", "exit"];
 
 /**
- * Load the config. The project folder is, in order: `cwdOverride` (--cwd), the config's `cwd`, or the folder paralrex
+ * Load the config. The project folder is, in order: `cwdOverride` (--cwd), the config's `cwd`, or the folder counsellm
  * was started in. The name (which names the Rex session and the saved state) defaults to the project folder's name.
  */
 export function loadConfig(explicitPath?: string, cwdOverride?: string): Config {
@@ -71,7 +71,7 @@ export function loadConfig(explicitPath?: string, cwdOverride?: string): Config 
 	const cwdSetting = optionalString(data, "cwd", path);
 	const cwd = cwdOverride ? resolve(expandHome(cwdOverride)) : cwdSetting ? resolve(dirname(path), expandHome(cwdSetting)) : process.cwd();
 	if (!existsSync(cwd)) throw new Error(`${cwdOverride ? "--cwd" : `${path}: cwd`} ${cwd} does not exist`);
-	const name = optionalString(data, "name", path) ?? (basename(cwd).replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 64) || "paralrex");
+	const name = optionalString(data, "name", path) ?? (basename(cwd).replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 64) || "counsellm");
 	if (!/^[A-Za-z0-9_.-]{1,64}$/.test(name)) throw new Error(`${path}: "name" may only contain letters, digits, ".", "_" and "-"`);
 	const thinking = optionalString(data, "thinking", path) ?? "medium";
 
@@ -106,9 +106,9 @@ export function loadConfig(explicitPath?: string, cwdOverride?: string): Config 
 	return { path, name, cwd, thinking, agents };
 }
 
-/** Where paralrex keeps its socket, logs and saved transcripts. */
+/** Where counsellm keeps its socket, logs and saved transcripts. */
 export function stateDir(): string {
-	return process.env.PARALREX_HOME ?? join(homedir(), ".paralrex");
+	return process.env.COUNSELLM_HOME ?? join(homedir(), ".counsellm");
 }
 
 export function socketPath(config: Config): string {

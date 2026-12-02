@@ -1,10 +1,10 @@
-// paralrex: drive several coding agents (Claude Code, Codex, Antigravity, Pi) on one project from one input box, with
+// counsellm: drive several coding agents (Claude Code, Codex, Antigravity, Pi) on one project from one input box, with
 // each agent's output in its own Rex pane.
 //
-//   paralrex [--config FILE] [--here]   open the panes
-//   paralrex models [HARNESS...]        list the models each installed harness offers
-//   paralrex input | output --agent N   (run by Rex) the input box and the output panes
-//   paralrex hub                        (started automatically) the background process that runs the harnesses
+//   counsellm [--config FILE] [--here]   open the panes
+//   counsellm models [HARNESS...]        list the models each installed harness offers
+//   counsellm input | output --agent N   (run by Rex) the input box and the output panes
+//   counsellm hub                        (started automatically) the background process that runs the harnesses
 
 import { parseArgs } from "node:util";
 import { AcpConnection } from "./acp.ts";
@@ -15,20 +15,20 @@ import { InputBox } from "./input.ts";
 import { detectTerminal, ensureHub, launch } from "./launch.ts";
 import { OutputPane } from "./output.ts";
 
-const USAGE = `paralrex: drive several coding agents on one project from one input box, side by side in Rex.
+const USAGE = `counsellm: drive several coding agents on one project from one input box, side by side in Rex.
 
 Usage:
-  paralrex [--config FILE] [--cwd DIR] [--terminal rex|ghostty] [--here] [--no-select]
+  counsellm [--config FILE] [--cwd DIR] [--terminal rex|ghostty] [--here] [--no-select]
       Open the agents' panes and the input box. The agents work in DIR, by default the folder you run
-      paralrex in. In Rex: a session named after that folder (or a new tab here with --here). In Ghostty
+      counsellm in. In Rex: a session named after that folder (or a new tab here with --here). In Ghostty
       (macOS): a new tab with splits. Picks the terminal you run it in; --terminal overrides.
-  paralrex models [${HARNESS_IDS.join("|")}...]
+  counsellm models [${HARNESS_IDS.join("|")}...]
       List the models each harness offers.
 
 In the input box: plain text or /all goes to every agent; /claude, /codex, /agy, /pi go to one
 (combine them: /codex /agy …). /stop, /new, /model /agent <model>, /help, /quit.
 
-The config is ./paralrex.toml or ~/.config/paralrex/config.toml. See paralrex.example.toml.`;
+The config is ./counsellm.toml or ~/.config/counsellm/config.toml. See counsellm.example.toml.`;
 
 async function listModels(harnesses: string[]): Promise<void> {
 	for (const id of harnesses.length ? harnesses : [...HARNESS_IDS]) {
@@ -108,6 +108,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-	console.error(`paralrex: ${error instanceof Error ? error.message : String(error)}`);
+	console.error(`counsellm: ${error instanceof Error ? error.message : String(error)}`);
 	process.exit(1);
 });

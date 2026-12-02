@@ -1,5 +1,5 @@
-// The coding-agent harnesses paralrex can run, and how each one's ACP adapter is started.
-// paralrex holds no API keys: each harness must already be installed and signed in on this machine.
+// The coding-agent harnesses counsellm can run, and how each one's ACP adapter is started.
+// counsellm holds no API keys: each harness must already be installed and signed in on this machine.
 // Same definitions as Chorus's src/core/chorus/harness/Harnesses.ts (ported from agent0).
 
 export const HARNESS_IDS = ["claude-code", "codex", "pi", "antigravity"] as const;
@@ -93,7 +93,7 @@ export function harnessLaunchScript(harness: HarnessDefinition): string {
 	for (const name of harness.unsetEnvVars) lines.push(`unset ${name}`);
 	lines.push(
 		`if ! command -v ${harness.requiredProgram} >/dev/null 2>&1; then`,
-		`  echo ${shellQuote(`paralrex: ${harness.requiredProgram} was not found on PATH. ${harness.install}`)} >&2`,
+		`  echo ${shellQuote(`counsellm: ${harness.requiredProgram} was not found on PATH. ${harness.install}`)} >&2`,
 		`  exit ${HARNESS_MISSING_EXIT_CODE}`,
 		`fi`,
 	);

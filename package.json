@@ -1,5 +1,5 @@
 {
-  "name": "paralrex",
+  "name": "counsellm",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,7 +8,7 @@
     "node": ">=22.18.0"
   },
   "bin": {
-    "paralrex": "bin/paralrex.mjs"
+    "counsellm": "bin/counsellm.mjs"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

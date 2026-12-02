@@ -47,7 +47,7 @@ export class OutputPane {
 		try {
 			socket = await ensureHub(this.#config, this.#index + 1);
 		} catch (error) {
-			this.#notice = `Could not reach the paralrex hub: ${(error as Error).message}`;
+			this.#notice = `Could not reach the counsellm hub: ${(error as Error).message}`;
 			this.#render();
 			return;
 		}
