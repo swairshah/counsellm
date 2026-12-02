@@ -1,0 +1,26 @@
+{
+  "name": "paralrex",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Chorus-style multi-model chat in Rex: one vertical tab per model, every message goes to all of them",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "bin": {
+    "paralrex": "bin/paralrex.mjs"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "smol-toml": "^1.9.1",
+    "string-width": "^9.0.0",
+    "wrap-ansi": "^10.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}
