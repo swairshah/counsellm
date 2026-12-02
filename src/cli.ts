@@ -15,7 +15,7 @@ import { InputBox } from "./input.ts";
 import { detectTerminal, ensureHub, launch } from "./launch.ts";
 import { OutputPane } from "./output.ts";
 
-const USAGE = `counsellm: drive several coding agents on one project from one input box, side by side in Rex.
+const USAGE = `counsellm: drive several coding agents on one project from one input box, side by side in Rex or Ghostty.
 
 Usage:
   counsellm [--config FILE] [--cwd DIR] [--terminal rex|ghostty] [--here] [--no-select]
